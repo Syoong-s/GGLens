@@ -2,7 +2,6 @@
 
 from contextlib import ExitStack
 import fcntl
-import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -202,47 +201,14 @@ def render_posterior(samples, weights, path):
     save_figure(fig, path, 180)
 
 
-def read_legacy_fit(prefix, posterior=False):
-    from esd_archive import PARAMETERS
-    from esd_profiles import read_profiles, split_one_halo
-
-    summary = json.loads(Path(f"{prefix}_fit.json").read_text())
-    fit_id = summary["fit_id"]
-    profiles = read_profiles(f"{prefix}_profiles.dat", fit_id)
-    with np.load(f"{prefix}_chain.npz", allow_pickle=False) as chain:
-        if "fit_id" not in chain or chain["fit_id"].item() != fit_id:
-            raise ValueError("Fit summary and chain have different fit IDs")
-        if chain["center"].item() != summary["center"]:
-            raise ValueError("Fit summary and chain have different lens centers")
-        obs = chain["radii"]
-        if not np.array_equal(obs, np.asarray(summary["fitted_profile"]["R_Mpc_over_h"])):
-            raise ValueError("Fit summary and chain have different measured radii")
-        keep = np.searchsorted(profiles.radius, obs)
-        if (np.any(keep >= len(profiles.radius)) or not np.array_equal(profiles.radius[keep], obs)
-                or not np.array_equal(profiles.best[keep, -1], summary["fitted_profile"]["total"])):
-            raise ValueError("Fit summary and plotted best-fit values disagree")
-        best = [summary["parameters"][name]["best"] for name in PARAMETERS]
-        profiles = split_one_halo(profiles, best, summary["cosmology"]["omega_m"])
-        samples = chain["posterior"].reshape(-1, 5).T if posterior else None
-        return summary, profiles, (obs, chain["measured"], chain["covariance"]), samples
-
-
-def render_saved_fit(prefix, path):
-    summary, profiles, observed, _ = read_legacy_fit(prefix)
-    render_fit(*observed, profiles, summary["chi2"], summary["degrees_of_freedom"], path, summary["plot_title"])
-
-
-def open_saved_fit(archive, legacy_base):
+def open_saved_fit(archive):
     from esd_archive import load_fit
 
-    archive = Path(archive)
-    if archive.is_symlink() or archive.exists():
-        fit = load_fit(archive)
-        chain, _ = fit
-        return fit, chain.measurement_path, chain.measurement_id
-    if Path(f"{legacy_base}_fit.json").is_file():
-        return read_legacy_fit(legacy_base, posterior=True), "", None
-    raise FileNotFoundError(f"No completed fit archive at {archive}")
+    if not Path(archive).is_dir():
+        raise FileNotFoundError(f"No completed fit archive at {archive}")
+    fit = load_fit(archive)
+    chain, _ = fit
+    return fit, chain.measurement_path, chain.measurement_id, chain.jackknife_weight
 
 
 def publish_saved_fit(saved, paths, radii, measured, covariance, context, table):
@@ -252,24 +218,12 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
     radii = np.asarray(radii)
     measured = np.asarray(measured)
     covariance = np.asarray(covariance).reshape((len(radii), len(radii)))
-    title = context["title"]
-    if len(saved) == 2:
-        chain, draws = saved
-        _, best = chain.best_sample()
-        chi2, dof = -2 * best[-1], len(radii) - 5
-        profiles = plot_profiles(draws, radii, context["stellar_mass"])
-        omega_m = chain.legacy_cosmology[0] if chain.legacy_cosmology.size else context["omega_m"]
-        profiles = split_one_halo(profiles, best, omega_m)
-        samples, weights = chain.states[:5], chain.weights
-        title = title or chain.title or f'{context["center"].upper()}-centered group lensing'
-    else:
-        summary, profiles, observed, samples = saved
-        if (context["center"] != summary["center"] or
-                any(not np.array_equal(a, b) for a, b in zip(observed, (radii, measured, covariance)))):
-            raise ValueError("Legacy fit and measurement contain different ESD data")
-        chi2, dof = summary["chi2"], summary["degrees_of_freedom"]
-        title = title or summary["plot_title"]
-        weights = np.ones(samples.shape[1], dtype=np.int64)
+    chain, draws = saved
+    _, best = chain.best_sample()
+    chi2, dof = -2 * best[-1], len(radii) - 5
+    profiles = plot_profiles(draws, radii, context["stellar_mass"])
+    profiles = split_one_halo(profiles, best, context["omega_m"])
+    title = context["title"] or chain.title or f'{context["center"].upper()}-centered group lensing'
 
     destinations = {name: Path(path) for name, path in paths.items()}
     with ExitStack() as cleanup:
@@ -282,7 +236,7 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
             staged[name] = Path(directory) / path.name
         staged["table"].write_bytes(table)
         render_fit(radii, measured, covariance, profiles, chi2, dof, staged["esd"], title)
-        render_posterior(samples, weights, staged["posterior"])
+        render_posterior(chain.states[:5], chain.weights, staged["posterior"])
         if "fd" in staged:
             render_fd_test(staged["fd"], **context["fd"])
         with lock_directory(destinations["table"].parent, fcntl.LOCK_EX):

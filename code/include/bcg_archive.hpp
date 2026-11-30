@@ -91,12 +91,6 @@ public:
     }
 };
 
-inline bool has_magic(const fs::path &path, const std::string &magic) {
-    std::ifstream input(path, std::ios::binary);
-    std::string prefix(magic.size(), '\0');
-    return input.read(prefix.data(), prefix.size()) && prefix == magic;
-}
-
 template<class Write> void publish(const fs::path &path, Write write) {
     const auto parent = fs::absolute(path).parent_path();
     fs::create_directories(parent);

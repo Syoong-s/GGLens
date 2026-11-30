@@ -4,7 +4,7 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 
 | File | Contents |
 | --- | --- |
-| `measurement/ESD_results_measurement.bin` | All measured bins, both sets of jackknife replicas, lens-stack and calibration statistics, and cosmology |
+| `measurement/ESD_results_measurement.bin` | All measured bins, both sets of jackknife replicas and fit statuses, deleted pair counts by radius and sky region, default covariance weighting, lens-stack and calibration statistics, and cosmology |
 | `measurement/ESD_results_fd_points.dat` | FD test points for both Cartesian components when self-calibration is enabled |
 | `fit/ESD_results/ESD_results_chain.bin` | All retained five-parameter samples and log probabilities in their original ensemble, step, and walker order, plus sampling diagnostics and the measurement reference |
 | `fit/ESD_results/ESD_results_profile_draws.bin` | Joint ESD curve predictions at the selected chain positions and at the global best fit |
@@ -15,7 +15,7 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 
 `measure` writes the measurement snapshot. `fit` writes the two fit archives. `pull` reads the saved products and exports the plots and ESD table in the result directory. The current fit directory is a relative symlink to the committed pair, so copy the fit directory with its symlink target when moving a run.
 
-The binary snapshots preserve double precision. The measurement includes the source count after cuts, the number of all-radius sources used for self-calibration, the effective calibration coefficients, and the BCG photometry selection count when available. The total number of lens–source pairs is the sum of the per-bin counts. The jackknife replicas supply the fit covariance and both sets of ESD errors.
+The binary snapshots preserve double precision. The measurement includes the source count after cuts, the number of all-radius sources used for self-calibration, the effective calibration coefficients, and the BCG photometry selection count when available. The total number of lens–source pairs is the sum of the per-bin counts. The jackknife replicas supply the fit covariance and both sets of ESD errors. The table header records the covariance weighting used for the fit.
 
 ## FD test points
 
@@ -46,6 +46,6 @@ Each row describes one radial interval. Radii are in comoving Mpc divided by `h`
 
 An unavailable value appears as `nan`. The table retains bins without complete jackknife measurements alongside the fitted bins.
 
-## Reusing earlier results
+## Refitting a measurement
 
-A legacy `*_fit_input.dat` can still supply a fit. A later `pull` also needs its full companion ESD table to export every measured bin. Older results with an ESD table and corresponding `*_cov.dat` are supported with the original cosmology in the INI. Existing legacy fits with a matching `*_fit.json`, `*_profiles.dat`, and `*_chain.npz` can also be pulled.
+Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackknife-weight = equal` and `jackknife-weight = pair`. Choose a separate output directory for each fit. The current measurement format is version 2 and the chain and curve archives use version 3. Each fit records its measurement and weighting so that `pull` reproduces the corresponding error bars.

@@ -46,11 +46,22 @@ std::vector<Point> seed_centers(const std::vector<Point> &points, int regions) {
     return centers;
 }
 
+int nearest_region(const Point &point, const std::vector<Point> &centers) {
+    int best = 0;
+    double similarity = dot(point, centers.front());
+    for (std::size_t r = 1; r < centers.size(); ++r) {
+        const double current = dot(point, centers[r]);
+        if (current > similarity) { similarity = current; best = static_cast<int>(r); }
+    }
+    return best;
+}
+
 // ==========================================
 // Function: spherical_regions
 // Method: Assign rank-local sky positions, reduce centroid sums, and compact empty cells.
 // ==========================================
-std::vector<int> spherical_regions(const std::vector<Point> &points, int regions, MPI_Comm comm) {
+std::vector<int> spherical_regions(const std::vector<Point> &points, int regions,
+                                   std::vector<Point> &populated_centers, MPI_Comm comm) {
     int rank = 0, ranks = 1;
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &ranks);
@@ -68,12 +79,7 @@ std::vector<int> spherical_regions(const std::vector<Point> &points, int regions
         std::fill(sums.begin(), sums.end(), 0);
         for (auto i = begin; i < end; ++i) {
             const Point &point = points[i];
-            int best = 0;
-            double similarity = dot(point, centers.front());
-            for (int r = 1; r < regions; ++r) {
-                const double current = dot(point, centers[r]);
-                if (current > similarity) { similarity = current; best = r; }
-            }
+            const int best = nearest_region(point, centers);
             changed |= local[i - begin] != best;
             local[i - begin] = best;
             for (int j = 0; j < 3; ++j) sums[4*best + j] += point[j];
@@ -89,9 +95,11 @@ std::vector<int> spherical_regions(const std::vector<Point> &points, int regions
         }
     }
     std::vector<int> compact(regions, -1);
-    int next = 0;
-    for (int r = 0; r < regions; ++r)
-        if (sums[4*r + 3] > 0) compact[r] = next++;
+    for (int r = 0; r < regions; ++r) {
+        if (sums[4*r + 3] == 0) continue;
+        compact[r] = static_cast<int>(populated_centers.size());
+        populated_centers.push_back(centers[r]);
+    }
     for (auto &label : local) label = compact[label];
     return bcg::allgather_rows(local, comm);
 }
@@ -105,11 +113,12 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
                           const std::vector<std::unique_ptr<bcg::PairStore>> &bins,
                           const Config &cfg, MPI_Comm comm) {
     std::vector<std::uint64_t> active(bcg::lens_mask_words(lenses.size()), 0);
+    auto sparse = active;
     for (const auto &bin : bins) {
         auto count = bin->count;
         MPI_Allreduce(MPI_IN_PLACE, &count, 1, MPI_INT64_T, MPI_SUM, comm);
-        if (count >= cfg.pdf_bins + 2LL)
-            for (std::size_t i = 0; i < active.size(); ++i) active[i] |= bin->present[i];
+        auto &mask = count >= cfg.pdf_bins + 1LL ? active : sparse;
+        for (std::size_t i = 0; i < mask.size(); ++i) mask[i] |= bin->present[i];
         std::vector<std::uint64_t>().swap(bin->present);
     }
     MPI_Allreduce(MPI_IN_PLACE, active.data(), static_cast<int>(active.size()),
@@ -139,13 +148,20 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
     sample.redshift /= sample.n_lenses;
 
     const int requested = std::min(cfg.n_jack, static_cast<int>(sample.n_lenses));
-    const auto labels = spherical_regions(points, requested, comm);
+    std::vector<Point> centers;
+    const auto labels = spherical_regions(points, requested, centers, comm);
     sample.regions = 1 + *std::max_element(labels.begin(), labels.end());
     if (sample.regions < 2) throw std::runtime_error("Lens sky positions cannot form jackknife regions");
     std::vector<int> counts(sample.regions);
     std::size_t pos = 0;
     for (std::size_t i = 0; i < lenses.size(); ++i) {
-        if (!has_pairs(i)) continue;
+        if (!has_pairs(i)) {
+            // Only this rank scans its stored pairs. Lenses seen solely in underpopulated
+            // bins need local deletion labels, but do not enter the fitted lens sample.
+            if ((sparse[i / bcg::lenses_per_word] >> (i % bcg::lenses_per_word)) & 1)
+                stack.labels[i] = nearest_region(bcg::sky_xyz(lenses[i].ra, lenses[i].dec), centers);
+            continue;
+        }
         stack.labels[i] = labels[pos++];
         ++counts[stack.labels[i]];
     }

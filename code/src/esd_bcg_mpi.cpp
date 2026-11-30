@@ -50,6 +50,7 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     measurement.groups_per_region = std::move(stack.groups_per_region);
     measurement.photometry_selected = stack.photometry_selected;
     measurement.requested_regions = cfg.n_jack;
+    measurement.weight = cfg.jackknife_weight.value_or(bcg_esd::JackknifeWeight::pair);
     measurement.fd_restored = cfg.fd_corrected;
     measurement.calibration = cfg.calibration;
     if (cfg.self_calibrate) {

@@ -1,16 +1,13 @@
 """Generate and restore the joint ESD curve draws."""
 
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
 from esd_archive import CurveArchive
 from esd_nfw import RHO_CRITICAL, halo_radius, nfw_esd, nfw_scales
 
-COMPONENTS = ("stellar", "one_halo", "two_halo", "total")
 PERCENTILES = (2.5, 16, 50, 84, 97.5)
-COLUMNS = ("best", "p2p5", "p16", "p50", "p84", "p97p5")
 
 
 @dataclass(frozen=True)
@@ -94,18 +91,3 @@ def split_one_halo(profiles, parameters, omega_m):
     stellar, one, two, total = profiles.best.T
     best = np.column_stack((stellar, centered, one - centered, two, total))
     return Profiles(profiles.radius, best, profiles.quantiles)
-
-
-def read_profiles(path, fit_id=None):
-    with Path(path).open() as stream:
-        if fit_id is not None and stream.readline().strip() != f"# fit_id={fit_id}":
-            raise ValueError("Fit summary and profile table have different fit IDs")
-        table = np.loadtxt(stream, ndmin=2)
-    expected = 1 + len(COMPONENTS)*len(COLUMNS)
-    if table.shape[0] < 2 or table.shape[1] != expected:
-        raise ValueError(f"Invalid ESD profile table: {path}")
-    radius = table[:, 0]
-    if not np.all(np.isfinite(table)) or radius[0] <= 0 or np.any(np.diff(radius) <= 0):
-        raise ValueError(f"Invalid values or radius ordering in ESD profile table: {path}")
-    stats = table[:, 1:].reshape(len(table), len(COMPONENTS), len(COLUMNS))
-    return Profiles(radius, stats[:, :, 0], stats[:, :, 1:].transpose(2, 0, 1))

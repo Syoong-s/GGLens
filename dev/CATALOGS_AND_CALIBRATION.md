@@ -12,7 +12,7 @@ For LWC and NWC, every selected Member row contributes a Galaxy ID and the index
 
 For a member at right ascension $a$ and declination $d$, the sky vector is $\hat{n}=(\cos d\cos a,\cos d\sin a,\sin d)$. LWC uses the configured Galaxy luminosity as the positive weight in $\sum_i w_i\hat{n}_i$. NWC uses unit weights. Convert the summed direction to RA with `atan2(y,x)` and to Dec with `atan2(z,hypot(x,y))`. Wrap RA to `[0, 360)`. A group with no well-defined direction raises an error.
 
-The `DR9_LENSES_V3` cache key includes the resolved positions, text formats, and field conventions used by the selected center, along with the selection limits, block IDs, and input paths, sizes, and modification times. Rank 0 checks cached row counts and mode-specific data, then broadcasts a valid lens table. Cache misses write a complete replacement through a unique temporary directory on the same filesystem. [Manifest and cache](../code/src/bcg_dr9_manifest.cpp) · [Lens loading](../code/src/esd_lenses.cpp) · [Centroids](../code/src/bcg_dr9_centroids.cpp)
+The `DR9_LENSES_V3` cache key includes the resolved positions, text formats, and field conventions used by the selected center, along with the selection limits, block IDs, and input paths, sizes, and modification times. Rank 0 reads the binary lens cache, checks row counts and center-specific fields, and broadcasts a valid lens table. Cache misses write a complete replacement through a unique temporary directory on the same filesystem. [Manifest and cache](../code/src/bcg_dr9_manifest.cpp) · [Lens loading](../code/src/esd_lenses.cpp) · [Centroids](../code/src/bcg_dr9_centroids.cpp)
 
 ## Source schema and cuts
 

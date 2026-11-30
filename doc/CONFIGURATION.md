@@ -28,7 +28,9 @@ The release archive includes an annotated template with every supported INI key.
 | `dz-min` | `0.2` | A source must be more than this redshift difference behind its group. |
 | `dz-err-k` | `0` | Add this factor times the source photo-z error to `dz-min`. Set `0` or `-9999.0` to use `dz-min` alone. |
 | `n-jack` | `400` | Target number of sky regions for measurement uncertainties. Use at least `2` for measurement only or `7` for `all`. The fit needs more usable regions than fitted radial bins. |
-| `pdf-bins` | `4` | Keep the default for a standard run. |
+| `pdf-bins` | `4` | Number of internal magnitude boundaries. Four boundaries give five absolute-residual bins. |
+| `pdf-search-width` | `256` | Initial ESD half-width in comoving \(h M_\odot/\mathrm{pc}^2\). Each component and deletion expands and contracts its own interval. |
+| `jackknife-weight` | `pair` | Use per-radius deleted pair fractions or choose `equal` for the ordinary delete-one covariance. A fit can override the measurement default. Pull uses the mode recorded by the fit. |
 
 With `dz-err-k` enabled, pairs require `z_source > z_lens + dz-min + dz-err-k × z_error` and a nonnegative source photo-z error. Set the error column with `ext-zp-err`. Its optional quality limits can be applied independently of `dz-err-k`.
 
@@ -134,6 +136,6 @@ Enter nonnegative CCD IDs in a list, such as `ccd-cut = [2, 31, 53, 61]`, to exc
 | `profile-draws` | `4096` | Maximum number of retained chain positions sampled to compute profile bands. The archive preserves every selected position and includes the global best curve. |
 | `python-path` | unset | Optional directory containing Python packages for fitting or plotting. |
 
-The saved measurement supplies the center, lens statistics, and cosmology. Earlier `*_fit_input.dat` snapshots and matching eight-column ESD tables with `*_cov.dat` can also be passed as `input`. For older ESD/covariance pairs, supply the original cosmology in `[measurement]`. To export every measured point after fitting from a legacy `*_fit_input.dat`, place its original ESD table beside it.
+The fit reads a version 2 binary measurement snapshot. It supplies the center, lens statistics, cosmology, and jackknife samples. Set `[measurement] jackknife-weight` to `equal` or `pair` to choose the covariance for this fit. Omitting the setting uses the weight recorded by the measurement.
 
 In `[plots]`, set `title` to override the center-based ESD figure title, or set `esd-plot` to choose a different `.png` path for `pull`. With `output-dir` set, a relative `esd-plot` starts from that directory. The default figure names follow the ESD table name. [Result files](RESULTS.md)

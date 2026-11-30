@@ -3,32 +3,39 @@
 
 namespace bcg {
 using PdfEdges = std::vector<std::vector<double>>;
+inline constexpr int fine_trial_points = 200;
 
-inline constexpr int magnitude_histogram_cells = 2049;
-inline constexpr int fine_trial_points = 61;
-
-// A component needs one magnitude histogram or one trial histogram at a time.
-inline std::uint64_t pdf_histogram_bytes_per_slot(int bins) {
-    const auto trial_cells = (static_cast<std::uint64_t>(bins) + 1) * 4 * fine_trial_points;
-    return std::max(trial_cells, static_cast<std::uint64_t>(magnitude_histogram_cells)) * sizeof(std::int64_t);
+// Per component, each quantile can need one total and one omitted byte histogram.
+// A trial range needs two signed-count arrays for the union and the omitted region.
+inline std::uint64_t pdf_histogram_bytes_per_slot(int boundaries) {
+    const auto bins = static_cast<std::uint64_t>(boundaries) + 1;
+    return std::max(2 * 256 * bins, 4 * fine_trial_points * bins) * sizeof(std::int64_t);
 }
 
 struct ReplicaPdf {
-    PdfEdges edges;
-    std::vector<std::array<double, 3>> moments;
-    std::vector<std::int64_t> kept;
+    std::array<PdfEdges, 2> edges;
+    std::vector<std::int64_t> removed;
 };
 
-// Slot 0 is the full sample; slot r+1 omits region r.
-using ComponentPdfs = std::array<ReplicaPdf, 2>;
-using ReplicaCosts = std::vector<std::vector<double>>;
-using TrialGrids = std::array<const std::vector<double> *, 2>;
+enum class PdfStatus : std::uint8_t { valid, too_few, unbracketed, invalid_curve };
+struct ReplicaFit {
+    double value = std::numeric_limits<double>::quiet_NaN();
+    PdfStatus status = PdfStatus::too_few;
+};
 
-ComponentPdfs prepare_replica_pdf(const PairStore &pairs, const std::vector<int> &labels,
-                                  int regions, int bins, MPI_Comm comm);
-std::array<ReplicaCosts, 2> replica_chi2(const PairStore &pairs, const std::vector<int> &labels,
-                                        const ComponentPdfs &pdf, const TrialGrids &grids, MPI_Comm comm);
-std::array<std::vector<double>, 2> fit_replica_pdf(const PairStore &pairs,
-                                                const std::vector<int> &labels,
-                                                const ComponentPdfs &pdf, MPI_Comm comm);
+// Slots are 0 for the full sample and k+1 for deletion of sky region k.
+struct PdfTrials {
+    int component;
+    std::vector<int> slots;
+    std::vector<double> grid;
+};
+using ReplicaCosts = std::vector<std::vector<double>>;
+
+ReplicaPdf prepare_replica_pdf(const PairStore &pairs, const std::vector<int> &labels,
+                               int regions, int boundaries, MPI_Comm comm);
+std::vector<ReplicaCosts> replica_chi2(const PairStore &pairs, const std::vector<int> &labels,
+                                      const ReplicaPdf &pdf, const std::vector<PdfTrials> &jobs,
+                                      MPI_Comm comm);
+std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
+    const std::vector<int> &labels, const ReplicaPdf &pdf, double half_width, MPI_Comm comm);
 } // namespace bcg

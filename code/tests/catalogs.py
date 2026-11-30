@@ -189,7 +189,7 @@ def main():
         return [*sys.argv[2:], "-n", str(ranks), executable, "run.ini"]
 
     with tempfile.TemporaryDirectory(prefix="fq-catalogs-") as tmp:
-        for layout, settings in (("legacy", ""), ("wide", WIDE), ("implicit", IMPLICIT)):
+        for layout, settings in (("dr9", ""), ("wide", WIDE), ("implicit", IMPLICIT)):
             root = Path(tmp) / layout
             write_sample(root, layout)
             for center in ("bcg", "lwc", "nwc"):
@@ -209,6 +209,14 @@ def main():
         assert (root / "lenses #1.dat").is_file()
         lenses, log = load(root, launcher, 4, "bcg", WIDE, cache=True)
         assert "from cache" in log, log
+        check_centers(lenses, "bcg")
+        cache = root / "lenses #1.dat"
+        binary = cache.read_bytes()
+        key_size = int.from_bytes(binary[8:16], "little")
+        key = binary[16:16+key_size].decode()
+        cache.write_text(f"{key}\n{len(lenses)}\n" + "".join(" ".join(map(str, lens)) + "\n" for lens in lenses))
+        lenses, log = load(root, launcher, 1, "bcg", WIDE, cache=True)
+        assert "from cache" not in log and cache.read_bytes() == binary, log
         check_centers(lenses, "bcg")
         lenses, log = load(root, launcher, 4, "bcg", WIDE.replace("ra = -1", "ra = 4"), cache=True)
         assert "from cache" not in log, log

@@ -1,101 +1,125 @@
 #include "bcg_jackknife.hpp"
+#include <cstring>
+#include <numeric>
+#include <unordered_map>
 
 namespace bcg {
-// ==========================================
-// Function: prepare_replica_pdf
-// Method: Estimate equal-occupancy edges for all deletions from collective log-|G| histograms.
-// ==========================================
-ComponentPdfs prepare_replica_pdf(const PairStore &pairs, const std::vector<int> &labels,
-                                  int regions, int bins, MPI_Comm comm) {
-    constexpr int stride = magnitude_histogram_cells, slices = stride - 1;
-    const auto cells = (static_cast<std::size_t>(regions) + 1) * stride;
-    if (cells > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-        throw std::runtime_error("Jackknife magnitude histogram exceeds MPI count limit");
-    ComponentPdfs pdfs;
-    const double inf = std::numeric_limits<double>::infinity();
-    std::array<double, 2> minima{inf, inf}, maxima{};
-    for (auto &pdf : pdfs) {
-        pdf.edges.resize(regions + 1);
-        pdf.moments.resize(regions + 1);
-        pdf.kept.resize(regions + 1);
-    }
-    pairs.scan([&](const PairRecord &p) {
-        const int slot = 1 + labels[p.lens];
-        for (int c = 0; c < 2; ++c) {
-            const double value = c ? p.gx : p.gt, response = c ? p.dex : p.det;
-            const double abs_value = std::abs(value);
-            if (abs_value > 0) minima[c] = std::min(minima[c], abs_value);
-            maxima[c] = std::max(maxima[c], abs_value);
-            auto &pdf = pdfs[c];
-            ++pdf.kept[slot];
-            pdf.moments[slot][0] += response * response;
-            pdf.moments[slot][1] += response * value;
-            pdf.moments[slot][2] += value * value;
-        }
-    });
+namespace {
+// Nonnegative IEEE doubles sort in the same order as their unsigned bit patterns.
+// Select each retained sample's global order statistics, refining one byte per pass.
+// Only prefixes containing a requested edge need histograms.
+struct Quantile {
+    int slot;
+    int edge;
+    std::int64_t rank; // Zero-based rank within the current prefix.
+    std::uint64_t prefix = 0;
+    int total_row = 0, omitted_row = -1;
+};
 
-    std::array<double, 2> origins, steps;
-    std::array<std::vector<std::int64_t>, 2> histograms;
-    for (int c = 0; c < 2; ++c) {
-        auto &pdf = pdfs[c];
-        auto &min_abs = minima[c], &max_abs = maxima[c];
-        MPI_Allreduce(MPI_IN_PLACE, &min_abs, 1, MPI_DOUBLE, MPI_MIN, comm);
-        MPI_Allreduce(MPI_IN_PLACE, &max_abs, 1, MPI_DOUBLE, MPI_MAX, comm);
-        MPI_Allreduce(MPI_IN_PLACE, pdf.kept.data(), regions + 1, MPI_INT64_T, MPI_SUM, comm);
-        MPI_Allreduce(MPI_IN_PLACE, pdf.moments.data(), 3 * (regions + 1), MPI_DOUBLE, MPI_SUM, comm);
-        for (int s = 1; s <= regions; ++s) {
-            pdf.kept[0] += pdf.kept[s];
-            for (int j = 0; j < 3; ++j) pdf.moments[0][j] += pdf.moments[s][j];
-        }
-        for (int s = 1; s <= regions; ++s) {
-            pdf.kept[s] = pdf.kept[0] - pdf.kept[s];
-            for (int j = 0; j < 3; ++j) pdf.moments[s][j] = pdf.moments[0][j] - pdf.moments[s][j];
-        }
-
-        origins[c] = max_abs > 0 ? std::log(min_abs) : 0;
-        steps[c] = max_abs > min_abs ? (std::log(max_abs) - origins[c]) / slices : 0;
-        histograms[c].resize(cells);
-    }
-    pairs.scan([&](const PairRecord &p) {
-        const int offset = (1 + labels[p.lens]) * stride;
-        for (int c = 0; c < 2; ++c) {
-            const double value = std::abs(c ? p.gx : p.gt);
-            const double step = steps[c], origin = origins[c];
-            int cell = 0;
-            if (value > 0)
-                cell = 1 + (step > 0 ? std::clamp(static_cast<int>((std::log(value) - origin) / step),
-                                                   0, slices - 1) : 0);
-            ++histograms[c][offset + cell];
-        }
-    });
-    for (int c = 0; c < 2; ++c) {
-        auto &pdf = pdfs[c];
-        auto &histogram = histograms[c];
-        const double origin = origins[c], step = steps[c], max_abs = maxima[c];
-        MPI_Allreduce(MPI_IN_PLACE, histogram.data(), static_cast<int>(histogram.size()),
-                      MPI_INT64_T, MPI_SUM, comm);
-        for (int s = 1; s <= regions; ++s)
-            for (int cell = 0; cell < stride; ++cell) histogram[cell] += histogram[s * stride + cell];
-        for (int s = 0; s <= regions; ++s) {
-            if (pdf.kept[s] < bins + 2LL || !(pdf.moments[s][0] > 0)) continue;
-            const auto *omitted = s > 0 ? histogram.data() + s * stride : nullptr;
-            const auto count = [&](int cell) { return histogram[cell] - (omitted ? omitted[cell] : 0); };
-            int cell = 0;
-            std::int64_t before = 0;
-            auto &edges = pdf.edges[s];
-            edges.reserve(bins);
-            for (int i = 1; i <= bins; ++i) {
-                const double target = static_cast<double>(pdf.kept[s]) * i / (bins + 1);
-                while (cell < slices && before + count(cell) < target) before += count(cell++);
-                if (cell == 0) edges.push_back(0);
-                else {
-                    const double fraction = std::clamp((target - before) / std::max<std::int64_t>(1, count(cell)),
-                                                       0.0, 1.0);
-                    edges.push_back(std::min(max_abs, std::exp(origin + step * (cell - 1 + fraction))));
-                }
+class EdgeSelection {
+    using Rows = std::unordered_map<std::uint64_t, int>;
+    std::vector<Quantile> queries;
+    Rows totals;
+    std::vector<Rows> omissions;
+    std::vector<std::int64_t> counts;
+public:
+    EdgeSelection(PdfEdges &edges, const std::vector<std::int64_t> &removed, int boundaries)
+        : omissions(removed.size()) {
+        const auto total = std::accumulate(removed.begin(), removed.end(), std::int64_t{0});
+        const int bins = boundaries + 1;
+        edges.resize(removed.size() + 1);
+        for (int s = 0; s < static_cast<int>(edges.size()); ++s) {
+            if (s && removed[s-1] == 0) continue; // Reuse the full fit for an identical sample.
+            const auto kept = total - (s ? removed[s-1] : 0);
+            if (kept < bins) continue;
+            edges[s].resize(boundaries);
+            for (int i = 1; i < bins; ++i) {
+                // ShapeNoise initializes its equal-occupancy bins at these ranks.
+                const auto rank = (kept / bins) * i - 1;
+                queries.push_back({s, i-1, rank});
             }
         }
     }
-    return pdfs;
+
+    bool empty() const { return queries.empty(); }
+
+    void prepare() {
+        totals.clear();
+        for (auto &rows : omissions) rows.clear();
+        int rows = 0;
+        const auto index = [&](Rows &map, std::uint64_t prefix) {
+            auto [it, inserted] = map.emplace(prefix, rows);
+            if (inserted) ++rows;
+            return it->second;
+        };
+        for (auto &q : queries) {
+            q.total_row = index(totals, q.prefix);
+            if (q.slot) q.omitted_row = index(omissions[q.slot-1], q.prefix);
+        }
+        const auto size = static_cast<std::size_t>(rows) * 256;
+        if (size > std::numeric_limits<int>::max()) throw std::runtime_error("PDF quantile MPI count overflow");
+        counts.assign(size, 0);
+    }
+
+    void count(double x, int region, std::uint64_t mask, int shift) {
+        const double magnitude = std::abs(x);
+        std::uint64_t bits;
+        static_assert(sizeof(bits) == sizeof(magnitude) && std::numeric_limits<double>::is_iec559);
+        std::memcpy(&bits, &magnitude, sizeof(bits));
+        const auto prefix = bits & mask;
+        const auto total = totals.find(prefix);
+        if (total == totals.end()) return;
+        const auto byte = (bits >> shift) & 255;
+        ++counts[256ULL * total->second + byte];
+        const auto &rows = omissions[region];
+        const auto omitted = rows.find(prefix);
+        if (omitted != rows.end()) ++counts[256ULL * omitted->second + byte];
+    }
+
+    void select(int shift, MPI_Comm comm) {
+        MPI_Allreduce(MPI_IN_PLACE, counts.data(), static_cast<int>(counts.size()), MPI_INT64_T, MPI_SUM, comm);
+        for (auto &q : queries) {
+            const auto *all = counts.data() + 256ULL * q.total_row;
+            const auto *omit = q.slot ? counts.data() + 256ULL * q.omitted_row : nullptr;
+            unsigned byte = 0;
+            for (; byte < 256; ++byte) {
+                const auto n = all[byte] - (omit ? omit[byte] : 0);
+                if (q.rank < n) break;
+                q.rank -= n;
+            }
+            if (byte == 256) throw std::logic_error("Invalid retained PDF quantile rank");
+            q.prefix |= static_cast<std::uint64_t>(byte) << shift;
+        }
+    }
+
+    void finish(PdfEdges &edges) const {
+        for (const auto &q : queries)
+            std::memcpy(&edges[q.slot][q.edge], &q.prefix, sizeof(double));
+    }
+};
+} // namespace
+
+ReplicaPdf prepare_replica_pdf(const PairStore &pairs, const std::vector<int> &labels,
+                               int regions, int boundaries, MPI_Comm comm) {
+    ReplicaPdf pdf;
+    pdf.removed.resize(regions);
+    pairs.scan([&](const PairRecord &p) { ++pdf.removed[labels[p.lens]]; });
+    MPI_Allreduce(MPI_IN_PLACE, pdf.removed.data(), regions, MPI_INT64_T, MPI_SUM, comm);
+    std::array<EdgeSelection, 2> selection{EdgeSelection(pdf.edges[0], pdf.removed, boundaries),
+                                          EdgeSelection(pdf.edges[1], pdf.removed, boundaries)};
+    if (selection[0].empty()) return pdf;
+    std::uint64_t mask = 0;
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        for (auto &s : selection) s.prepare();
+        pairs.scan([&](const PairRecord &p) {
+            const auto region = labels[p.lens];
+            selection[0].count(p.gt, region, mask, shift);
+            selection[1].count(p.gx, region, mask, shift);
+        });
+        for (auto &s : selection) s.select(shift, comm);
+        mask |= std::uint64_t{255} << shift;
+    }
+    for (int c = 0; c < 2; ++c) selection[c].finish(pdf.edges[c]);
+    return pdf;
 }
 } // namespace bcg

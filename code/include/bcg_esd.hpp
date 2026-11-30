@@ -1,9 +1,13 @@
 #pragma once
 #include "bcg_catalog.hpp"
 #include "esd_defaults.hpp"
-#include "bcg_pair_store.hpp"
+#include "bcg_jackknife.hpp"
 
 namespace bcg_esd {
+enum class JackknifeWeight : std::uint32_t { pair, equal };
+inline const char *weight_name(JackknifeWeight w) {
+    return w == JackknifeWeight::pair ? "pair" : "equal";
+}
 enum class Stage { all, measure, fit, pull };
 inline constexpr int max_radial_bins = 256;
 
@@ -29,6 +33,8 @@ struct Config {
     double dz_err_k = defaults::dz_err_k;
     CosmologyParameters cosmology;
     int n_r_bins = defaults::n_r_bins, n_jack = defaults::n_jack, pdf_bins = defaults::pdf_bins;
+    double pdf_search_width = 256; // Initial ESD half-width in h M_sun/pc^2.
+    std::optional<JackknifeWeight> jackknife_weight;
     int memory_mib = defaults::memory_mib;
     bool fd_corrected = defaults::fd_corrected, self_calibrate = defaults::self_calibrate;
     int selfcal_fd_bins = defaults::selfcal_fd_bins, selfcal_pdf_bins = defaults::selfcal_pdf_bins;
@@ -38,10 +44,10 @@ struct Config {
     int fit_ensembles = defaults::fit_ensembles, fit_seed = defaults::fit_seed;
     int fit_profile_draws = defaults::fit_profile_draws;
     std::string fit_python_path = defaults::fit_python_path;
-    std::string fit_input_path, measurement_output, legacy_measurement, fit_archive, legacy_fit_base;
+    std::string fit_input_path, measurement_output, fit_archive;
     std::string fd_points_output;
     std::string fit_plot = defaults::fit_plot, plot_title = defaults::plot_title;
-    std::string posterior_plot;
+    std::string posterior_plot, fd_plot;
     bcg::LensColumns lens_columns = defaults::lens_columns;
     bcg::ExternalColumns external_columns = defaults::external_columns;
     bcg::Cuts cuts{defaults::cuts, defaults::excluded_ccds};
@@ -79,6 +85,8 @@ struct Result {
     double measured = std::numeric_limits<double>::quiet_NaN(), sigma = measured;
     double cross = measured, cross_sigma = measured;
     std::vector<double> tangential_replicas, cross_replicas;
+    std::vector<std::int64_t> removed_pairs;
+    std::array<std::vector<bcg::PdfStatus>, 2> pdf_status; // Full fit, then each sky deletion.
 };
 struct Covariance {
     std::vector<double> matrix; // Row-major in radial-bin order.
@@ -95,12 +103,13 @@ struct FitInput {
     std::vector<double> radius, measured, covariance; // Covariance in fitted-bin order.
     std::uint64_t measurement_id = 0;
     std::string measurement_path;
-    bool legacy_cosmology = false;
+    JackknifeWeight weight = JackknifeWeight::pair;
 };
 struct Measurement {
     FitInput::Metadata metadata;
     std::vector<Result> bins;
     std::vector<int> groups_per_region;
+    JackknifeWeight weight = JackknifeWeight::pair;
     bcg::ShearCalibration calibration;
     std::int64_t sources_after_cuts = 0, calibration_sources = -1, photometry_selected = -1;
     int requested_regions = 0, fd_bins = 0;
@@ -133,13 +142,11 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
     const bcg::ScratchSpace &scratch, std::int64_t &sources_after_cuts, MPI_Comm comm);
 Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
                    const Config &cfg, MPI_Comm comm);
-Covariance jackknife_covariance(std::vector<Result> &results, int regions, bool diagonal_only = false);
-FitInput make_fit_input(const std::vector<Result> &results, const Covariance &covariance,
-                        const LensSummary &sample, bcg::Center center, const CosmologyParameters &cosmology);
+Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight, bool diagonal_only = false);
 FitInput load_fit_input(const Config &cfg);
-PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, bool legacy_fit);
+PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
+                          JackknifeWeight weight);
 void validate_fit_input(const FitInput &input, bool diagonal_only = false);
-bool is_measurement_snapshot(const bcg::fs::path &path);
 Measurement read_measurement(const bcg::fs::path &path);
 void write_measurement(const bcg::fs::path &path, const Measurement &measurement);
 std::string format_esd_table(const Measurement &measurement, const std::string &source);

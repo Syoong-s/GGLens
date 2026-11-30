@@ -65,10 +65,13 @@ To reuse the measurement in another output directory, make a fit-only INI and la
 ```ini
 [run]
 stage = fit
-output-dir = refits/bcg
+output-dir = refits/bcg-equal
+
+[measurement]
+jackknife-weight = equal
 
 [fit]
 input = results/measurement/ESD_results_measurement.bin
 ```
 
-The saved snapshot supplies the ESD, jackknife estimates, center, lens statistics, and cosmology. Set sampling changes in `[fit]` and figure changes in `[plots]`. The new fit records the snapshot location so `pull` can use it from the refit directory. [Fit input settings](CONFIGURATION.md#fit-and-figure)
+This fit gives each jackknife sky region equal weight. To compare the pair-weighted covariance, set `jackknife-weight = pair` and `output-dir = refits/bcg-pair`, keeping the same `input`. Both fits use the same ESD and deleted-region estimates. Each fit records its weighting and snapshot location for `pull`. [Fit input settings](CONFIGURATION.md#fit-and-figure)

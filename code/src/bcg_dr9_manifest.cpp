@@ -114,20 +114,6 @@ std::vector<Lens> read_binary_cache(const std::string &path, const std::string &
     return lenses;
 }
 
-std::vector<Lens> read_text_cache(const std::string &path, const std::string &key) {
-    std::ifstream in(path);
-    std::string stored;
-    if (!std::getline(in, stored) || stored != key) return {};
-    std::size_t n = 0;
-    if (!(in >> n) || n == 0 || n > std::numeric_limits<int>::max() / sizeof(Lens)) return {};
-    std::vector<Lens> lenses(n);
-    for (auto &lens : lenses)
-        if (!(in >> lens.catalog_id >> lens.id >> lens.ra >> lens.dec >> lens.z >> lens.log_mh
-                 >> lens.galaxy_id >> lens.stellar_mass >> lens.photometry_select)) return {};
-    in >> std::ws;
-    if (!in.eof() || in.bad()) return {};
-    return lenses;
-}
 } // namespace
 
 bool read_lens_cache(const std::string &path, const std::string &key,
@@ -136,8 +122,7 @@ bool read_lens_cache(const std::string &path, const std::string &key,
     if (path.empty() || !fs::is_regular_file(path)) return false;
     std::vector<Lens> cached;
     try {
-        cached = archive::has_magic(path, cache_magic) ? read_binary_cache(path, key, center) :
-                                                       read_text_cache(path, key);
+        cached = read_binary_cache(path, key, center);
     } catch (const std::runtime_error &) {
         return false;
     }

@@ -108,7 +108,7 @@ std::optional<bcg::ExternalColumnCut> parse_external_cut(const std::string &key,
 // Method: Overlay typed INI keys on compiled defaults and report invalid keys at their line.
 // ==========================================
 void apply_ini(Config &c, const std::string &text) {
-    using Setting = std::variant<std::string *, double *, int *, bool *, Stage *, bcg::Center *,
+    using Setting = std::variant<std::string *, double *, int *, bool *, Stage *, std::optional<JackknifeWeight> *, bcg::Center *,
                                  std::vector<int> *, bcg::CatalogDelimiter *, bcg::MassFormat *>;
     auto &[group, galaxy, member] = c.lens_columns;
     const std::unordered_map<std::string, Setting> settings{
@@ -138,6 +138,8 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.n-r-bins", &c.n_r_bins},
         {"measurement.n-jack", &c.n_jack},
         {"measurement.pdf-bins", &c.pdf_bins},
+        {"measurement.pdf-search-width", &c.pdf_search_width},
+        {"measurement.jackknife-weight", &c.jackknife_weight},
         {"group_columns.id", &group.id},
         {"group_columns.redshift", &group.redshift},
         {"group_columns.log-halo-mass", &group.halo_mass},
@@ -245,6 +247,10 @@ void apply_ini(Config &c, const std::string &text) {
                     *dest = value;
                 } else if constexpr (std::is_same_v<T, std::vector<int>>) {
                     *dest = parse_ccd_cut(value);
+                } else if constexpr (std::is_same_v<T, std::optional<JackknifeWeight>>) {
+                    if (value == "pair") *dest = JackknifeWeight::pair;
+                    else if (value == "equal") *dest = JackknifeWeight::equal;
+                    else throw std::invalid_argument("expected pair or equal");
                 } else if constexpr (std::is_same_v<T, Stage>) {
                     *dest = parse_stage(value);
                 } else if constexpr (std::is_same_v<T, bcg::Center>) {
@@ -282,7 +288,7 @@ void validate_measurement_config(Config &c) {
         throw std::runtime_error("run.group-list and run.shear-list must be set for measurement");
     validate_cosmology(c.cosmology);
     if (!(c.zmin >= 0 && c.zmax > c.zmin && c.mmax > c.mmin && c.rmin > 0 && c.rmax > c.rmin &&
-          c.dzmin >= 0 && c.n_r_bins >= 1 && c.n_jack >= 2 && c.pdf_bins > 0))
+          c.dzmin >= 0 && c.n_r_bins >= 1 && c.n_jack >= 2 && c.pdf_bins > 0 && c.pdf_search_width > 0 && std::isfinite(c.pdf_search_width)))
         throw std::runtime_error("Invalid measurement parameter range");
     if (c.stage == Stage::all && (c.n_r_bins < 6 || c.n_jack < 7))
         throw std::runtime_error("A combined run needs at least six radial bins and seven requested jackknife regions");
@@ -348,9 +354,7 @@ void resolve_outputs(Config &c, int rank) {
         throw std::runtime_error("run.output conflicts with a stage directory: " + filename.string());
     c.output = (result_root / filename).string();
     c.measurement_output = (measurement_dir / (stem + "_measurement.bin")).string();
-    c.legacy_measurement = (measurement_dir / filename).string();
     c.fit_archive = (result_root / "fit" / stem).string();
-    c.legacy_fit_base = (result_root / stem).string();
 
     const bool measures = c.stage == Stage::all || c.stage == Stage::measure;
     const bool renders = c.stage == Stage::all || c.stage == Stage::pull;
@@ -365,8 +369,10 @@ void resolve_outputs(Config &c, int rank) {
             c.scratch_dir = bcg::fs::absolute(result_root / ".bcg_scratch").string();
     }
     if (renders) {
-        c.fit_plot = c.fit_plot.empty() ? c.legacy_fit_base + "_fit.png" : (directory / c.fit_plot).string();
-        c.posterior_plot = c.legacy_fit_base + "_posterior.png";
+        const auto plot_base = (result_root / stem).string();
+        c.fit_plot = c.fit_plot.empty() ? plot_base + "_fit.png" : (directory / c.fit_plot).string();
+        c.posterior_plot = plot_base + "_posterior.png";
+        c.fd_plot = plot_base + "_fd.png";
         if (path(c.fit_plot).extension() != ".png")
             throw std::runtime_error("Plot output must end in .png: " + c.fit_plot);
     }

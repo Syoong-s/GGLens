@@ -6,7 +6,7 @@
 namespace bcg_esd {
 namespace {
 constexpr char magic[] = "FQESDMEA";
-constexpr std::uint32_t version = 1;
+constexpr std::uint32_t version = 2;
 
 std::string calibration_summary(const Measurement &measurement) {
     std::ostringstream out;
@@ -16,10 +16,6 @@ std::string calibration_summary(const Measurement &measurement) {
     return out.str();
 }
 } // namespace
-
-bool is_measurement_snapshot(const bcg::fs::path &path) {
-    return bcg::archive::has_magic(path, magic);
-}
 
 void write_measurement(const bcg::fs::path &path, const Measurement &m) {
     bcg::archive::publish(path, [&](const auto &temporary) {
@@ -46,6 +42,7 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
         const double calibration_values[] = {cal.m1, cal.m2, cal.c1, cal.c2};
         out.write(calibration_values, std::size(calibration_values));
 
+        out.put(static_cast<std::uint32_t>(m.weight));
         for (int groups : m.groups_per_region) out.put(static_cast<std::uint32_t>(groups));
         out.put(m.bins.front().low);
         for (const auto &bin : m.bins) out.put(bin.high);
@@ -57,6 +54,11 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
         }
         for (const auto &bin : m.bins) out.write(bin.tangential_replicas.data(), sample.regions);
         for (const auto &bin : m.bins) out.write(bin.cross_replicas.data(), sample.regions);
+        for (const auto &bin : m.bins) {
+            out.write(bin.removed_pairs.data(), sample.regions);
+            for (const auto &component : bin.pdf_status)
+                for (auto status : component) out.put(static_cast<std::uint8_t>(status));
+        }
         out.seal();
     });
 }
@@ -66,8 +68,12 @@ Measurement read_measurement(const bcg::fs::path &path) {
         bcg::archive::Reader in(path);
         char prefix[sizeof(magic) - 1];
         in.read(prefix, sizeof(prefix));
-        if (std::string(prefix, sizeof(prefix)) != magic || in.get<std::uint32_t>() != version)
+        if (std::string(prefix, sizeof(prefix)) != magic)
             throw std::runtime_error("Unsupported measurement snapshot format");
+        const auto saved_version = in.get<std::uint32_t>();
+        if (saved_version != version)
+            throw std::runtime_error("Unsupported measurement snapshot version " + std::to_string(saved_version) +
+                " (expected " + std::to_string(version) + "). Rerun the measure stage with this binary.");
         const auto center = in.get<std::uint32_t>();
         const auto n = in.get<std::uint32_t>();
         const auto regions = in.get<std::uint32_t>();
@@ -107,7 +113,11 @@ Measurement read_measurement(const bcg::fs::path &path) {
         validate_cosmology(m.metadata.cosmology);
         m.calibration.validate();
 
-        const std::uint64_t expected = 4ULL*regions + 8ULL*(2 + 5ULL*n + 2ULL*n*regions);
+        const auto weight = in.get<std::uint32_t>();
+        if (weight > static_cast<unsigned>(JackknifeWeight::equal)) throw std::runtime_error("Invalid jackknife weighting");
+        m.weight = static_cast<JackknifeWeight>(weight);
+        const std::uint64_t expected = 4ULL*regions + 8ULL*(2 + 5ULL*n + 3ULL*n*regions)
+                                     + 2ULL*n*(1ULL+regions);
         if (in.remaining() != expected) throw std::runtime_error("Invalid measurement snapshot length");
         m.groups_per_region.resize(regions);
         for (auto &groups : m.groups_per_region) {
@@ -143,7 +153,33 @@ Measurement read_measurement(const bcg::fs::path &path) {
             bin.cross_replicas.resize(regions);
             in.read(bin.cross_replicas.data(), regions);
         }
+        for (auto &bin : m.bins) {
+            bin.removed_pairs.resize(regions);
+            in.read(bin.removed_pairs.data(), regions);
+            for (auto &component : bin.pdf_status) {
+                component.resize(regions+1);
+                for (auto &code : component) code = static_cast<bcg::PdfStatus>(in.get<std::uint8_t>());
+            }
+        }
         m.id = in.verify();
+        for (const auto &bin : m.bins) {
+            auto remaining = bin.count;
+            for (auto removed : bin.removed_pairs) {
+                if (removed < 0 || removed > remaining) throw std::runtime_error("Invalid removed pair count");
+                remaining -= removed;
+            }
+            if (remaining) throw std::runtime_error("Jackknife counts do not sum to the radial pair count");
+            for (int c = 0; c < 2; ++c) {
+                const auto &replicas = c ? bin.cross_replicas : bin.tangential_replicas;
+                for (unsigned s = 0; s <= regions; ++s) {
+                    const auto status = bin.pdf_status[c][s];
+                    const auto value = s ? replicas[s-1] : (c ? bin.cross : bin.measured);
+                    if (status > bcg::PdfStatus::invalid_curve ||
+                        ((status == bcg::PdfStatus::valid) != std::isfinite(value)))
+                        throw std::runtime_error("Invalid PDF fit status");
+                }
+            }
+        }
         return m;
     } catch (const std::exception &error) {
         throw std::runtime_error("Invalid ESD measurement " + path.string() + ": " + error.what());
@@ -158,6 +194,7 @@ std::string format_esd_table(const Measurement &m, const std::string &source) {
         << "# Comoving R [Mpc/h], ESD [h M_sun/pc^2]\n"
         << "# center=" << bcg::center_name(center) << " groups=" << sample.n_lenses << " z_eff=" << sample.redshift
         << " mean_Mstar_Msun_over_h=" << sample.stellar_mass << " n_jack=" << sample.regions << '\n'
+        << "# jackknife_weight=" << weight_name(m.weight) << '\n'
         << "# measurement=" << source << '\n'
         << "# FD restored: " << m.fd_restored << ", calibration: " << m.calibration.description() << '\n'
         << "# sources_after_cuts=" << m.sources_after_cuts << '\n';

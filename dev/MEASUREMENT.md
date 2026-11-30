@@ -30,7 +30,7 @@ Each radial bin tracks the pair count, summed log radius, and a lens participati
 
 The two component histograms and the projected pair cache share up to half of `memory-mb`. An indexed bin can cache projected pairs up to one eighth of `memory-mb` within that allowance. Larger indexed bins keep their compressed layout on disk and stream the uncached pairs into the statistic. The program removes completed bin files and drops the shared source table when the last indexed bin releases it.
 
-Build the region list from the union of lenses in radial bins with enough global pairs. NGC and SGC contribute to one sky sample. Rank 0 seeds spherical k-means with a fixed-seed sample, up to the requested count or the number of eligible lenses. Worker ranks assign by maximum dot product and reduce the vector sums. Lloyd iterations stop when the labels stabilize or reach 32 iterations. Empty regions are removed and labels are compacted. Every radius uses the same group region labels. The fixed fit inputs use the same lens sample and average over lenses with equal weight. [Scratch code](../code/src/bcg_stream.cpp) · [Pair store](../code/src/bcg_pair_store.cpp) · [Region assignment](../code/src/esd_regions.cpp)
+Build the region list from the union of lenses in radial bins with enough global pairs. NGC and SGC contribute to one sky sample. Rank 0 seeds spherical k-means with a fixed-seed sample, up to the requested count or the number of eligible lenses. Worker ranks assign by maximum dot product and reduce the vector sums. Lloyd iterations stop when the labels stabilize or reach 32 iterations. Empty regions are removed and labels are compacted. Every radius uses the same sky regions. A lens seen only in bins with too few pairs contributes its deleted pair count to the nearest populated region. The fitted lens sample uses the lenses in eligible bins. The fixed fit inputs use the same lens sample and average over lenses with equal weight. [Scratch code](../code/src/bcg_stream.cpp) · [Pair store](../code/src/bcg_pair_store.cpp) · [Region assignment](../code/src/esd_regions.cpp)
 
 ## PDF_SYM estimates
 
@@ -38,23 +38,22 @@ For each radial bin and component, use the residual $y=G-\Delta\Sigma D$. Select
 
 $$
 \chi^2(\Delta\Sigma)=\sum_b
-\frac{(N_{b,+}-N_{b,-})^2}{2(N_{b,+}+N_{b,-})}.
+\frac{(N_{b,+}-N_{b,-})^2}{2N_{b,\mathrm{total}}}.
 $$
 
-Only populated bins contribute. Exact zero residuals are omitted in ESD trials. The initial magnitude edges are estimated separately for the full and deleted-region samples from a shared 2,048-cell log-$|G|$ histogram plus a zero cell. The full sample uses the sum over regions. A deletion subtracts the region's histogram and moments. Each of the configured `pdf-bins` edges targets a quantile $i/(\mathrm{pdf\_bins}+1)$ and the combined edges define `pdf-bins + 1` magnitude bins including overflow.
+Only populated bins contribute. The full sample and each retained sample select their own global order statistics in $|G|$. A distributed byte-wise selection counts only prefixes containing requested boundaries. Rank $i\lfloor N/B\rfloor$ gives internal boundary $i$ for $B=$ `pdf-bins + 1` magnitude bins. This agrees with the single-rank ShapeNoise initialization and is independent of MPI partitioning. Tied magnitudes can give repeated boundaries.
 
-Trial sign counts are exact at the chosen edges. For each pair, the signed bin is monotone across ordered trials. The implementation finds each constant-bin interval by checking the current residual bounds and counts it using a difference array. It accumulates full-sample counts at the union of all edges and omitted counts at the corresponding region's edges. Prefix sums recover counts per trial and threshold, after which each replicate uses the full counts minus its omitted counts. The tangential and cross components share pair scans while each keeps its own histogram, search grid and minima.
+Each sample starts with the configured ESD half-width and brackets its minimum independently. The solver expands an unbracketed interval and compares the two quarter-point costs to the midpoint. Each side whose cost exceeds the midpoint by 20 contracts to its quarter point. The final fit uses a quadratic through 200 uniformly spaced trials. It requires positive curvature and an interior finite vertex. Each bin stores one status per component for the full sample and each deletion. Codes 0, 1, 2 and 3 represent success, too few pairs, failure to bracket and an invalid quadratic or contracted interval. Deleting a region with zero pairs returns the full fit exactly.
 
-Each sample's initial center is $\sum DG/\sum D^2$. The bracket uses a scatter estimate from $\sum D^2$, $\sum DG$, and $\sum G^2$. The shared 41-point coarse grid can widen up to five times. A 61-point grid refines the range around the coarse minima. A local quadratic supplies an interior minimum when valid, with the grid minimum as fallback. Estimates with insufficient pairs, zero response, or a final minimum at the grid boundary remain unavailable. [Edge estimates](../code/src/bcg_jackknife_edges.cpp) · [Trial histograms](../code/src/bcg_jackknife_histogram.cpp) · [Trial search](../code/src/bcg_jackknife_fit.cpp)
+Samples requesting identical trials share the pair scan. The union of their magnitude edges gives full counts, and each sample subtracts its own region at its own boundaries. In each bin the cost is the squared signed count divided by twice the total count. A zero residual contributes to the total. [Quantile selection](../code/src/bcg_jackknife_edges.cpp) · [Trial histograms](../code/src/bcg_jackknife_histogram.cpp) · [Independent fits](../code/src/bcg_jackknife_fit.cpp)
 
 ## Full radial covariance
 
-For $K$ regions, estimate the covariance from the full vector $x^{(-k)}$ of replicate tangential ESD values.
+The default `jackknife-weight = pair` uses the deleted pair fraction $f_{ki}$ for sky region $k$ in radial bin $i$, with $m_i$ populated regions. For full ESD $d_i$ and retained ESD $d_{i,-k}$, the unequal-group pseudovalue and its center are
 
 $$
-C_{ij}=\frac{K-1}{K}\sum_{k=1}^{K}
-\left(x_i^{(-k)}-\bar{x}_i\right)
-\left(x_j^{(-k)}-\bar{x}_j\right).
+p_{ki}=d_i+\frac{1-f_{ki}}{f_{ki}}(d_i-d_{i,-k}),\qquad
+\bar p_i=\sum_{k:f_{ki}>0} f_{ki}p_{ki}.
 $$
 
-Every fitted bin requires a finite full value and all $K$ finite deletion values. Rows and columns unavailable for the fit are marked `nan` in the full matrix. The ESD table uses $\sqrt{C_{ii}}$ for the tangential error and a separate deletion variance for the cross error. The fit maps the valid radial indices to a dense covariance submatrix. It requires more regions than fitted bins, at least six bins, and a positive-definite submatrix. [Covariance and text output](../code/src/esd_covariance.cpp) · [Fit inputs](../code/src/esd_fit_mpi.cpp)
+The radial covariance is the Gram matrix $C_{ij}=\sum_k u_{ki}u_{kj}$ with $u_{ki}=\sqrt{f_{ki}/[m_i(1-f_{ki})]}(p_{ki}-\bar p_i)$ for populated regions and zero for empty regions. Its diagonal reproduces the scalar ShapeNoise variance. The cross-radius terms pair contributions from the same sky region. The `equal` setting uses the usual $(K-1)/K$ covariance about the mean deletion. Both modes require at least two populated regions and valid fits for all populated deletions. The reported ESD is the full fit, with error $\sqrt{C_{ii}}$. The cross error uses the same prescription. The fit uses the positive-variance tangential bins and requires a positive-definite covariance submatrix. [Covariance](../code/src/esd_covariance.cpp) · [Fit inputs](../code/src/esd_fit_mpi.cpp)

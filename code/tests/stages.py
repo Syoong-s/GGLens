@@ -1,4 +1,4 @@
-"""Check independent stages, exact archive recovery and legacy fit inputs."""
+"""Check independent stages, both jackknife covariances and exact archive recovery."""
 
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "script"))
 from esd_archive import CurveArchive, load_fit, save_fit
 from esd_plot import posterior_percentiles
 from esd_profiles import plot_profiles, restore_draws, split_one_halo, stellar_profile
+from multi_esd import load_esd
 
 
 COSMOLOGY = """\
@@ -87,16 +88,24 @@ def load_measurement(path):
     data = path.read_bytes()
     header = struct.Struct("<8s4I8d3q3I5d")
     (magic, version, center, n, regions, z, stellar_mass, *fields) = header.unpack_from(data)
-    assert (magic, version, center) == (b"FQESDMEA", 1, 0)
-    groups = np.frombuffer(data, dtype="<u4", count=regions, offset=header.size)
-    offset = header.size + groups.nbytes
+    assert (magic, version, center) == (b"FQESDMEA", 2, 0)
+    weight, = struct.unpack_from("<I", data, header.size)
+    assert weight in (0, 1)
+    groups = np.frombuffer(data, dtype="<u4", count=regions, offset=header.size + 4)
+    offset = header.size + 4 + groups.nbytes
     edges = np.frombuffer(data, dtype="<f8", count=n + 1, offset=offset)
     offset += edges.nbytes
     row_type = np.dtype([("radius", "<f8"), ("count", "<i8"), ("tangential", "<f8"), ("cross", "<f8")])
     rows = np.frombuffer(data, dtype=row_type, count=n, offset=offset)
     replicas = np.frombuffer(data, dtype="<f8", count=2*n*regions, offset=offset + rows.nbytes)
-    assert len(data) == offset + rows.nbytes + replicas.nbytes + 8
-    return groups, z, stellar_mass, fields, edges, rows, replicas.reshape(2, n, regions)
+    offset += rows.nbytes + replicas.nbytes
+    record = np.dtype([("removed", "<i8", regions), ("status", "u1", (2, regions+1))])
+    stats = np.frombuffer(data, dtype=record, count=n, offset=offset)
+    assert len(data) == offset + stats.nbytes + 8
+    np.testing.assert_array_equal(stats["removed"].sum(axis=1), rows["count"])
+    replicas = replicas.reshape(2, n, regions)
+    np.testing.assert_array_equal(stats["status"][:, :, 1:] == 0, np.isfinite(replicas.transpose(1, 0, 2)))
+    return groups, z, stellar_mass, fields, edges, rows, replicas, stats["removed"]
 
 
 def repeat_lenses(inputs, prefix, copies, ra_step=0.0):
@@ -134,9 +143,23 @@ def check_streamed_pairs(root, run):
         run(name, f"[run]\nstage = measure\noutput-dir = {name}\noutput = sample.dat\n" + config)
         snapshots.append(measurement_path(root / name))
     assert snapshots[0].read_bytes() == snapshots[1].read_bytes()
-    _, _, _, _, _, rows, replicas = load_measurement(snapshots[0])
+    _, _, _, _, _, rows, replicas, _ = load_measurement(snapshots[0])
     assert rows["count"][0] == 16 * 6 * 96 * copies
     assert np.isfinite(replicas).all()
+
+
+def check_sparse_lens(root, run):
+    # Lens 1 has just one pair in the otherwise empty third bin.
+    inputs = root / "inputs"
+    header, *rows = (inputs / "sources1.dat").read_text().splitlines()
+    sparse = ["10.065 0 0.9 0.01 0.02 1 0 0 0 0", *rows[6*96:]]
+    (inputs / "sparse.dat").write_text("\n".join([header, *sparse]) + "\n")
+    (inputs / "sparse.list").write_text("sources0.dat\nsparse.dat\n")
+    run("sparse", "[run]\nstage = measure\noutput-dir = sparse\noutput = sample.dat\n"
+        + CATALOG_SETTINGS.replace("inputs/shear.list", "inputs/sparse.list"))
+    groups, _, _, _, _, bins, replicas, removed = load_measurement(measurement_path(root / "sparse"))
+    assert groups.sum() == 15 and bins["count"][2] == 1
+    assert np.count_nonzero(removed[2]) == 1 and np.isnan(replicas[:, 2]).all()
 
 
 def check_photometric_selection(root, run):
@@ -193,7 +216,7 @@ ext-zp-err = [16, 0.025, 0.25]
         run(name, f"[run]\nstage = measure\noutput-dir = {name}\noutput = sample.dat\n" +
             settings.replace("[measurement]\n", f"[measurement]\ndz-err-k = {k}\n"), error=error)
         if error is None:
-            _, _, _, fields, _, rows, _ = load_measurement(measurement_path(root / name))
+            _, _, _, fields, _, rows, _, _ = load_measurement(measurement_path(root / name))
             return fields[6], rows["count"].sum()
 
     assert measure("photometry", settings, 2) == (2 * repeats * 6, 2 * repeats * 3)
@@ -291,7 +314,7 @@ def check_fd_points(root, run):
         assert np.all(np.isnan(points["shear"][~valid])) and np.all(np.isnan(points["sigma"][~valid]))
         assert snapshot.is_file() == (error is None)
         if error is None:
-            groups, _, _, _, _, rows, _ = load_measurement(snapshot)
+            groups, _, _, _, _, rows, _, _ = load_measurement(snapshot)
             assert groups.sum() == 2 * len(lens_ras)
             assert rows["count"].sum() == 2 * counts.sum() and rows["count"][2] > 0
 
@@ -323,11 +346,10 @@ def check_fd_pull(root, run):
     points.write_bytes(original_points)
 
 
-def check_fit(reference, other, same_measurement=True):
+def check_fit(reference, other):
     expected, expected_curves = load_fit(reference / "fit" / "sample")
     actual, curves = load_fit(other / "fit" / "sample")
-    if same_measurement:
-        assert actual.fit_id == expected.fit_id
+    assert actual.fit_id == expected.fit_id
     assert actual.shape == expected.shape and actual.seed == expected.seed
     np.testing.assert_array_equal(actual.expand(), expected.expand())
     np.testing.assert_array_equal(actual.diagnostics, expected.diagnostics)
@@ -338,38 +360,41 @@ def check_fit(reference, other, same_measurement=True):
     assert curves.best_row == expected_curves.best_row
 
 
-def running_sum(values):
-    value = 0.0
-    for item in values:
-        value += item
-    return value
+def check_fit_covariance(directory, measurement, mode):
+    groups, _, stellar_mass, _, _, rows, replicas, removed = measurement
+    table = np.loadtxt(directory / "sample.dat")
+    assert f"# jackknife_weight={mode}" in (directory / "sample.dat").read_text()
+    chain, curves = load_fit(directory / "fit" / "sample")
+    assert chain.jackknife_weight == {"pair": 0, "equal": 1}[mode]
 
+    for component, field, error_column in ((0, "tangential", 5), (1, "cross", 7)):
+        retained = replicas[component]
+        active = np.count_nonzero(removed, axis=1)
+        valid = np.isfinite(rows[field]) & np.isfinite(retained).all(axis=1) & (active >= 2)
+        values = retained[valid]
+        if mode == "equal":
+            centered = values - values.mean(axis=1, keepdims=True)
+            covariance = (len(groups) - 1) / len(groups) * (centered @ centered.T)
+        else:
+            fraction = removed[valid] / rows["count"][valid, None]
+            odds = np.divide(1 - fraction, fraction, out=np.zeros_like(fraction), where=fraction > 0)
+            full = rows[field][valid, None]
+            pseudo = full + odds * (full - values)
+            centered = pseudo - (fraction * pseudo).sum(axis=1, keepdims=True)
+            weighted = np.sqrt(fraction / ((1 - fraction) * active[valid, None])) * centered
+            covariance = weighted @ weighted.T
+        np.testing.assert_allclose(table[valid, error_column], np.sqrt(covariance.diagonal()))
+        assert np.isnan(table[~valid, error_column]).all()
 
-def legacy_inputs(directory, table, measurement):
-    groups, z, mass, fields, _, rows, replicas = measurement
-    regions = len(groups)
-    cosmology = fields[:6]
-    bins = [i for i, row in enumerate(rows) if np.isfinite(row["tangential"]) and np.all(np.isfinite(replicas[0, i]))]
-    covariance = np.full((len(rows), len(rows)), np.nan)
-    centered = {i: replicas[0, i] - running_sum(replicas[0, i]) / regions for i in bins}
-    for i in bins:
-        for j in bins:
-            covariance[i, j] = running_sum(centered[i] * centered[j]) * (regions - 1.0) / regions
-    directory.mkdir()
-    header = f"center=bcg n_jack={regions} fit_bins_zero_based=" + " ".join(map(str, bins))
-    np.savetxt(directory / "sample_cov.dat", covariance, fmt="%.17g", header=header)
-    legacy = "\n".join(line for line in table.splitlines() if not line.startswith("# measurement=")) + "\n"
-    (directory / "sample.dat").write_text(legacy)
-    subset = covariance[np.ix_(bins, bins)]
-    with (directory / "sample_fit_input.dat").open("w") as stream:
-        stream.write(f"FQ_GGLENS_FIT_INPUT 1\ncenter bcg\nsample {sum(groups)} {regions} {z:.17g} {mass:.17g}\n")
-        stream.write("cosmology " + " ".join(f"{value:.17g}" for value in cosmology) + "\n")
-        stream.write(f"radial_bins {len(rows)}\nfit_bins {len(bins)}\nindex_radius_esd\n")
-        for i in bins:
-            stream.write(f'{i} {rows[i]["radius"]:.17g} {rows[i]["tangential"]:.17g}\n')
-        stream.write("covariance\n")
-        np.savetxt(stream, subset, fmt="%.17g")
-    return bins
+        if component == 0:
+            fit_bins = np.flatnonzero(valid)[covariance.diagonal() > 0]
+            assert fit_bins.tolist() == [0, 1, 3, 4, 5, 6]
+            radius, draws, _ = restore_draws(curves, rows["radius"][fit_bins], stellar_mass)
+            residual = rows[field][fit_bins] - draws[:, np.searchsorted(radius, rows["radius"][fit_bins]), -1]
+            use = covariance.diagonal() > 0
+            chi2 = np.sum(residual * np.linalg.solve(covariance[np.ix_(use, use)], residual.T).T, axis=1)
+            log_prob = chain.expand().reshape(-1, 6)[curves.chain_indices, -1]
+            np.testing.assert_allclose(chi2, -2 * log_prob, rtol=1e-10, atol=1e-10)
 
 
 def check_lossless_codec(root):
@@ -384,7 +409,8 @@ def check_lossless_codec(root):
                          np.array([0, 0, 1], dtype="<u4"), 2, np.arange(12., dtype="<f8").reshape(2, 2, 3))
     source = root / "measurement.bin"
     archive = root / "fit" / "codec"
-    context = {"measurement_id": 123, "measurement_path": source, "title": "", "burn_in": 12, "seed": 42}
+    context = {"measurement_id": 123, "measurement_path": source, "title": "", "burn_in": 12,
+               "seed": 42, "jackknife_weight": 0}
     save_fit(archive, chain, diagnostics, draws, context)
     saved, curves = load_fit(archive)
     np.testing.assert_array_equal(saved.expand().view(np.uint64), chain.view(np.uint64))
@@ -417,6 +443,13 @@ def check_lossless_codec(root):
     save_fit(archive, chain, diagnostics, draws, context)
     assert not previous.exists()
     np.testing.assert_array_equal(saved.expand().view(np.uint64), chain.view(np.uint64))
+    for name in ("codec_chain.bin", "codec_profile_draws.bin"):
+        path = archive / name
+        current = path.read_bytes()
+        path.write_bytes(current[:8] + struct.pack("<I", 2) + current[12:])
+        with np.testing.assert_raises_regex(ValueError, "Unsupported fit archive version 2"):
+            load_fit(archive)
+        path.write_bytes(current)
     curve_path = archive / "codec_profile_draws.bin"
     blob = curve_path.read_bytes()
     curve_path.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
@@ -451,6 +484,7 @@ def main():
         write_inputs(root / "inputs")
         check_photometric_selection(root, run)
         check_streamed_pairs(root, run)
+        check_sparse_lens(root, run)
         check_fd_points(root, run)
         combined = root / "combined"
         run("combined", "[run]\noutput-dir = combined\noutput = sample.dat\ncache = combined/cache/lenses.dat\n"
@@ -471,7 +505,7 @@ def main():
         saved_snapshot = snapshot.read_bytes()
         assert saved_snapshot == measurement_path(combined).read_bytes()
         measurement = load_measurement(snapshot)
-        groups, _, _, fields, edges, rows, replicas = measurement
+        groups, _, _, fields, edges, rows, replicas, _ = measurement
         assert fields[1] == 0.7 and fields[6:9] == [16*6*96, -1, 16]
         assert sum(groups) == 16 and len(groups) == 12 and np.isnan(replicas[:, 2]).all()
         table = np.loadtxt(combined / "sample.dat")
@@ -481,6 +515,40 @@ def main():
         np.testing.assert_array_equal(table[:, 3], rows["count"])
         np.testing.assert_array_equal(table[:, 4], rows["tangential"])
         np.testing.assert_array_equal(table[:, 6], rows["cross"])
+
+        # Changing the deletion schedule must leave the full measurement bit-identical.
+        run("repartition", "[run]\nstage = measure\noutput-dir = other-regions\noutput = sample.dat\n"
+            + CATALOG_SETTINGS.replace("n-jack = 12", "n-jack = 8"))
+        other_rows = load_measurement(measurement_path(root / "other-regions"))[5]
+        for field in ("tangential", "cross"):
+            np.testing.assert_array_equal(rows[field], other_rows[field])
+
+        # With one lens per region, explicitly drop one lens and compare the
+        # full remeasurement to the corresponding deletion at every radius.
+        singleton = CATALOG_SETTINGS.replace("n-jack = 12", "n-jack = 16")
+        run("singleton", "[run]\nstage = measure\noutput-dir = singleton\noutput = sample.dat\n" + singleton)
+        by_lens = load_measurement(measurement_path(root / "singleton"))[6]
+        inputs = root / "inputs"
+        for name in ("groups", "galaxies", "members"):
+            lines = (inputs / f"{name}.dat").read_text().splitlines()
+            (inputs / f"omit-{name}.dat").write_text("\n".join(lines[1:]) + "\n")
+        (inputs / "omit.list").write_text("# group_cat galaxy_cat member_cat\n1\nomit-groups.dat\nomit-galaxies.dat\nomit-members.dat\n")
+        run("omit", "[run]\nstage = measure\noutput-dir = omit\noutput = sample.dat\n"
+            + singleton.replace("inputs/groups.list", "inputs/omit.list"))
+        kept = load_measurement(measurement_path(root / "omit"))[5]
+        filtered = np.stack((kept["tangential"], kept["cross"]))
+        assert any(np.array_equal(filtered, replica, equal_nan=True) for replica in by_lens.transpose(2, 0, 1))
+
+        # The archive supplies both covariances. Pull must restore the fitted weighting.
+        equal = root / "equal"
+        eq_settings = "[run]\nstage = fit\noutput-dir = equal\noutput = sample.dat\n[measurement]\n"
+        run("equal-fit", eq_settings + "jackknife-weight = equal\n" + FIT_SETTINGS + f"input = {snapshot}\n")
+        run("equal-pull", eq_settings + "jackknife-weight = pair\n" + FIT_SETTINGS, "--stage", "pull")
+        eq_table = np.loadtxt(equal / "sample.dat")
+        np.testing.assert_array_equal(eq_table[:, 4], table[:, 4])
+        assert np.nanmax(abs(eq_table[:, 5]-table[:, 5])) > 1.e-6
+        check_fit_covariance(combined, measurement, "pair")
+        check_fit_covariance(equal, measurement, "equal")
 
         small_measurement = CATALOG_SETTINGS.replace("n-r-bins = 7\nn-jack = 12", "n-r-bins = 1\nn-jack = 2")
         run("small", "[run]\nstage = measure\noutput = small/ESD_results.dat\n" + small_measurement)
@@ -508,20 +576,22 @@ def main():
         run("pull-mixed", pull_settings + f"input = {small_snapshot}\n", "--stage", "pull",
             error="different measurement snapshot")
 
-        legacy = root / "legacy"
-        bins = legacy_inputs(legacy, (combined / "sample.dat").read_text(), measurement)
-        assert bins == [0, 1, 3, 4, 5, 6]
-        run("legacy-file", "[run]\nstage = fit\noutput = legacy/sample.dat\n[measurement]\n"
-            + COSMOLOGY + FIT_SETTINGS + "input = legacy/sample.dat\n")
-        check_fit(combined, legacy, same_measurement=False)
-        stored, _ = load_fit(legacy / "fit" / "sample")
-        np.testing.assert_array_equal(stored.legacy_cosmology, fields[:6])
-        run("legacy-file-pull", "[run]\nstage = pull\noutput = legacy/sample.dat\n" + FIT_SETTINGS)
-        assert (legacy / "sample_fit.png").read_bytes() == (combined / "sample_fit.png").read_bytes()
-        run("legacy-snapshot", "[run]\nstage = fit\noutput = legacy/sample.dat\n" + FIT_SETTINGS)
-        check_fit(combined, legacy, same_measurement=False)
-        run("legacy-pull", "[run]\nstage = pull\noutput = legacy/sample.dat\n" + FIT_SETTINGS)
-        np.testing.assert_array_equal(np.loadtxt(legacy / "sample.dat"), table)
+        # Fit accepts the binary measurement only, even with old products at their usual paths.
+        obsolete = root / "obsolete"
+        obsolete.mkdir()
+        (obsolete / "sample_fit_input.dat").write_text("FQ_GGLENS_FIT_INPUT 1\n")
+        (obsolete / "sample.dat").write_bytes((combined / "sample.dat").read_bytes())
+        (obsolete / "sample_cov.dat").write_text("1\n")
+        (obsolete / "sample_fit.json").write_text("{}")
+        np.testing.assert_array_equal(load_esd(combined / "sample.dat"), table)
+        np.savetxt(obsolete / "eleven.dat", np.zeros((1, 11)))
+        with np.testing.assert_raises_regex(ValueError, "8-column ESD table"):
+            load_esd(obsolete / "eleven.dat")
+        settings = "[run]\nstage = fit\noutput-dir = obsolete\noutput = sample.dat\n" + FIT_SETTINGS
+        for name in ("sample_fit_input.dat", "sample.dat"):
+            run("reject-" + name, settings + f"input = {obsolete / name}\n", error="Unsupported measurement snapshot format")
+        run("missing-snapshot", settings, error="Cannot open archive")
+        run("missing-fit", settings, "--stage", "pull", error="No completed fit archive")
 
         bad = root / "bad"
         bad_snapshot = measurement_path(bad, "ESD_results")
@@ -529,13 +599,13 @@ def main():
         bad_snapshot.write_bytes(saved_snapshot[:-9] + bytes([saved_snapshot[-9] ^ 1]) + saved_snapshot[-8:])
         run("bad", "[run]\nstage = fit\noutput-dir = bad\n" + FIT_SETTINGS, error="archive checksum")
 
-        bad_legacy = root / "bad legacy.dat"
-        bad_legacy.write_text((legacy / "sample_fit_input.dat").read_text().replace(
-            "FQ_GGLENS_FIT_INPUT 1", "FQ_GGLENS_FIT_INPUT 2", 1))
-        run("bad-legacy", "[run]\nstage = fit\noutput-dir = bad\n" + FIT_SETTINGS + f"input = {bad_legacy}\n",
-            error="Unsupported ESD fit input version")
+        bad_snapshot.write_bytes(saved_snapshot[:8] + struct.pack("<I", 1) + saved_snapshot[12:])
+        run("old-measurement", "[run]\nstage = fit\noutput-dir = bad\n" + FIT_SETTINGS,
+            error="Unsupported measurement snapshot version 1")
+        run("bad-weight", "[run]\nstage = fit\n[measurement]\njackknife-weight = supplied\n",
+            error="expected pair or equal")
 
-    print("Source selection, FD points and plots, combined and split stages, lossless archive, and legacy ESD checks passed")
+    print("Source selection, FD plots, split stages, both full jackknife covariances and archive checks passed")
 
 
 if __name__ == "__main__":

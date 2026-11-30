@@ -171,14 +171,11 @@ void FitBackend::finish(const FitChain &chain, const Config &cfg, const FitInput
                                             cfg.fit_steps - cfg.fit_burn, cfg.fit_walkers));
     const auto source = checked(PyUnicode_DecodeFSDefault(input.measurement_path.c_str()));
     const auto archive = checked(PyUnicode_DecodeFSDefault(cfg.fit_archive.c_str()));
-    const auto &c = input.metadata.cosmology;
-    const auto legacy_cosmology = input.legacy_cosmology ? checked(Py_BuildValue("(dddddd)",
-        c.omega_m, c.h, c.sigma8, c.omega_b_h2, c.spectral_index, c.neutrino_mass)) : checked(PyTuple_New(0));
-    const auto context = checked(Py_BuildValue("{s:K,s:O,s:i,s:i,s:i,s:s,s:O}",
+    const auto context = checked(Py_BuildValue("{s:K,s:O,s:i,s:i,s:i,s:s,s:i}",
         "measurement_id", static_cast<unsigned long long>(input.measurement_id),
         "measurement_path", source.get(), "burn_in", cfg.fit_burn,
         "profile_draws", cfg.fit_profile_draws, "seed", cfg.fit_seed, "title", cfg.plot_title.c_str(),
-        "legacy_cosmology", legacy_cosmology.get()));
+        "jackknife_weight", static_cast<int>(input.weight)));
     checked(PyObject_CallMethod(runtime_->module.get(), "finish_fit", "OOOOOO",
                                runtime_->problem.get(), samples.get(), stats.get(),
                                shape.get(), archive.get(), context.get()));
@@ -187,20 +184,13 @@ void FitBackend::finish(const FitChain &chain, const Config &cfg, const FitInput
 void FitBackend::pull(const Config &cfg) {
     const auto plot = load_module("esd_plot", esd_plot_source);
     const auto archive = checked(PyUnicode_DecodeFSDefault(cfg.fit_archive.c_str()));
-    const auto legacy_base = checked(PyUnicode_DecodeFSDefault(cfg.legacy_fit_base.c_str()));
-    const auto opened = checked(PyObject_CallMethod(plot.get(), "open_saved_fit", "OO",
-                                                   archive.get(), legacy_base.get()));
+    const auto opened = checked(PyObject_CallMethod(plot.get(), "open_saved_fit", "O", archive.get()));
     const auto source = checked(PyUnicode_EncodeFSDefault(PyTuple_GetItem(opened.get(), 1)));
-    auto *id = PyTuple_GetItem(opened.get(), 2);
-    const bool legacy = id == Py_None;
-    const auto data = load_pull_input(cfg, PyBytes_AS_STRING(source.get()), legacy);
+    const auto measurement_id = PyLong_AsUnsignedLongLong(PyTuple_GetItem(opened.get(), 2));
+    const auto weight = static_cast<JackknifeWeight>(PyLong_AsLong(PyTuple_GetItem(opened.get(), 3)));
+    if (PyErr_Occurred()) checked(nullptr);
+    const auto data = load_pull_input(cfg, PyBytes_AS_STRING(source.get()), measurement_id, weight);
     const auto &input = data.fit;
-    if (!legacy) {
-        const auto expected = PyLong_AsUnsignedLongLong(id);
-        if (PyErr_Occurred()) checked(nullptr);
-        if (expected != input.measurement_id)
-            throw std::runtime_error("Fit was made from a different measurement snapshot");
-    }
     const auto radius = as_list(input.radius);
     const auto measured = as_list(input.measured);
     const auto covariance = as_list(input.covariance);

@@ -14,7 +14,7 @@ from tempfile import mkdtemp
 import numpy as np
 
 
-VERSION = 1
+VERSION = 3
 CHAIN_MAGIC = b"FQCHAIN1"
 CURVE_MAGIC = b"FQCURVE1"
 CHAIN_HEADER = struct.Struct("<8sI32sQ4IQ4I")
@@ -29,6 +29,15 @@ def read_exact(stream, count):
     if len(value) != count:
         raise ValueError(f"Truncated fit archive: {stream.name}")
     return value
+
+
+def read_header(stream, header, expected_magic):
+    magic, version, *fields = header.unpack(read_exact(stream, header.size))
+    if magic != expected_magic:
+        raise ValueError(f"Invalid fit archive format: {stream.name}")
+    if version != VERSION:
+        raise ValueError(f"Unsupported fit archive version {version} (expected {VERSION}). Rerun the fit stage.")
+    return fields
 
 
 def pad_numeric_block(stream, writing=False):
@@ -83,7 +92,7 @@ class ChainArchive:
     mask: np.ndarray
     diagnostics: np.ndarray
     states: np.ndarray
-    legacy_cosmology: np.ndarray
+    jackknife_weight: int
 
     @cached_property
     def starts(self):
@@ -140,11 +149,11 @@ class CurveArchive:
 def archive_id(chain, curves):
     signature = hashlib.sha256(struct.pack("<Q5I", chain.measurement_id, *chain.shape, chain.burn_in, chain.seed))
     title = chain.title.encode("utf-8")
-    signature.update(struct.pack("<8I", chain.states.shape[-1], len(chain.legacy_cosmology), len(title),
+    signature.update(struct.pack("<8I", chain.states.shape[-1], chain.jackknife_weight, len(title),
                                  curves.radius_count, curves.best_row, len(curves.extra_radii),
                                  len(curves.chain_indices), curves.components.shape[-1]))
     signature.update(title)
-    for values in (chain.mask, chain.legacy_cosmology, chain.diagnostics, chain.states,
+    for values in (chain.mask, chain.diagnostics, chain.states,
                    curves.extra_radii, curves.chain_indices, curves.rows, curves.components):
         signature.update(memoryview(values).cast("B"))
     return signature.digest()
@@ -152,31 +161,28 @@ def archive_id(chain, curves):
 
 def read_chain(path):
     with path.open("rb") as stream:
-        (magic, version, fit_id, source_id, ensembles, steps, walkers, burn, unique,
-         seed, source_size, title_size, extra_cosmology) = CHAIN_HEADER.unpack(read_exact(stream, CHAIN_HEADER.size))
+        (fit_id, source_id, ensembles, steps, walkers, burn, unique,
+         seed, source_size, title_size, weight) = read_header(stream, CHAIN_HEADER, CHAIN_MAGIC)
         samples = ensembles * steps * walkers
-        if (magic != CHAIN_MAGIC or version != VERSION or min(ensembles, steps, walkers) < 1
+        if (min(ensembles, steps, walkers) < 1
                 or samples > (2**31 - 1) // 6 or not ensembles * walkers <= unique <= samples
-                or not source_size or extra_cosmology not in (0, 6)):
+                or weight not in (0, 1) or not source_size):
             raise ValueError(f"Invalid MCMC chain archive header: {path}")
         source = os.fsdecode(read_exact(stream, source_size))
         title = read_exact(stream, title_size).decode("utf-8")
         mask = map_array(stream, "u1", (ensembles, walkers, (steps + 7) // 8))
         pad_numeric_block(stream)
-        cosmology = map_array(stream, "<f8", (extra_cosmology,))
         diagnostics = map_array(stream, "<f8", (ensembles, 6))
         states = map_array(stream, "<f8", (6, unique))
         expect_end(stream)
     return ChainArchive(fit_id, source_id, source, title, (ensembles, steps, walkers),
-                        burn, seed, mask, diagnostics, states, cosmology)
+                        burn, seed, mask, diagnostics, states, weight)
 
 
 def read_curves(path, chain):
     with path.open("rb") as stream:
-        magic, version, fit_id, radius_count, added, draws, unique, best = CURVE_HEADER.unpack(
-            read_exact(stream, CURVE_HEADER.size)
-        )
-        if (magic != CURVE_MAGIC or version != VERSION or not 2 <= radius_count <= 436
+        fit_id, radius_count, added, draws, unique, best = read_header(stream, CURVE_HEADER, CURVE_MAGIC)
+        if (not 2 <= radius_count <= 436
                 or added > radius_count or not 1 <= draws <= math.prod(chain.shape)
                 or not 1 <= unique <= draws + 1 or best >= unique):
             raise ValueError(f"Invalid ESD curve archive header: {path}")
@@ -226,12 +232,11 @@ def write_chain(path, chain):
     with path.open("wb") as stream:
         stream.write(CHAIN_HEADER.pack(CHAIN_MAGIC, VERSION, chain.fit_id, chain.measurement_id,
                                       *chain.shape, chain.burn_in, chain.states.shape[-1], chain.seed,
-                                      len(source), len(title), len(chain.legacy_cosmology)))
+                                      len(source), len(title), chain.jackknife_weight))
         stream.write(source)
         stream.write(title)
         chain.mask.tofile(stream)
         pad_numeric_block(stream, writing=True)
-        chain.legacy_cosmology.tofile(stream)
         chain.diagnostics.tofile(stream)
         chain.states.tofile(stream)
 
@@ -256,15 +261,17 @@ def remove_generation(directory, names):
 
 def save_fit(archive, samples, diagnostics, curves, context):
     archive = Path(archive).absolute()
+    weight = context["jackknife_weight"]
+    if weight not in (0, 1):
+        raise ValueError("Invalid fit jackknife weight")
     archive.parent.mkdir(parents=True, exist_ok=True)
     mask, states = encode_chain(samples)
     diagnostics = np.asarray(diagnostics, dtype="<f8", order="C")
-    cosmology = np.asarray(context.get("legacy_cosmology", ()), dtype="<f8")
     shape = samples.shape[:-1]
     source_id, burn, seed = (context[key] for key in ("measurement_id", "burn_in", "seed"))
     source = os.path.relpath(context["measurement_path"], archive.parent)
     chain = ChainArchive(b"", source_id, source, context["title"], shape, burn, seed, mask,
-                         diagnostics, states, cosmology)
+                         diagnostics, states, weight)
     chain.fit_id = archive_id(chain, curves)
 
     generation_prefix = f".{archive.name}.fit-"
