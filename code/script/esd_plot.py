@@ -105,7 +105,9 @@ def render_fit(radius, measured, covariance, profiles, chi2, dof, path, title):
     best = profiles.best[:, -1]
     p025, p16, _, p84, p975 = profiles.quantiles[:, :, -1]
     fig, ax = plt.subplots(figsize=(7.4, 5.1))
-    ax.axhline(0, color="0.62", linewidth=0.8, zorder=0)
+    ax.set(xscale="log", yscale="log", ylim=(1e-1, 1e3),
+           xlabel=r"$R\ [h^{-1}\,\mathrm{Mpc}]$", ylabel=r"$\Delta\Sigma\ [h\,M_\odot/\mathrm{pc}^2]$",
+           title=title)
     ax.fill_between(r, p025, p975, color="#c9ddf1", label="95% posterior")
     ax.fill_between(r, p16, p84, color="#83b0dc", label="68% posterior")
     ax.plot(r, best, color="#123b65", linewidth=2, label="Total best fit")
@@ -119,9 +121,7 @@ def render_fit(radius, measured, covariance, profiles, chi2, dof, path, title):
         ax.plot(r, values, label=label, color=color, linestyle=linestyle, linewidth=1.4)
     ax.errorbar(radius, measured, yerr=np.sqrt(np.diag(covariance)),
                 color="#252525", fmt="o", ms=4, capsize=2, zorder=3, label="Tangential ESD")
-    ax.set(xscale="log", yscale="symlog", xlabel=r"$R\ [h^{-1}\,\mathrm{Mpc}]$",
-           ylabel=r"$\Delta\Sigma\ [h\,M_\odot/\mathrm{pc}^2]$", title=title)
-    ax.text(0.03, 0.06, rf"$\chi^2/\nu={chi2:.2f}/{dof}$", transform=ax.transAxes)
+    ax.text(0.08, 0.06, rf"$\chi^2/\nu={chi2:.2f}/{dof}$", transform=ax.transAxes)
     ax.legend(frameon=False, ncol=2, fontsize=9)
     save_figure(fig, path, 220)
 

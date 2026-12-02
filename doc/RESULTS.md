@@ -17,6 +17,8 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 
 The binary snapshots preserve double precision. The measurement includes the source count after cuts, the number of all-radius sources used for self-calibration, the effective calibration coefficients, and the BCG photometry selection count when available. The total number of lens–source pairs is the sum of the per-bin counts. The jackknife replicas supply the fit covariance and both sets of ESD errors. The table header records the covariance weighting used for the fit.
 
+The ESD fit plot uses a logarithmic vertical axis from $10^{-1}$ to $10^3$ in $h\,M_\odot/\mathrm{pc}^2$. If an error bar crosses a plot limit, its visible portion is drawn. The ESD table reports the signed measurements.
+
 ## FD test points
 
 With `[calibration] self-calibrate = true`, `measure` and `all` save the FD points as soon as the bin calculations finish. The table is available if the subsequent line fit or calibration validation fails.
