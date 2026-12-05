@@ -32,7 +32,7 @@ inline constexpr bcg::LensColumns lens_columns{
 // FD restoration and Cartesian calibration
 inline constexpr bool fd_corrected = false, self_calibrate = true;
 inline constexpr int selfcal_fd_bins = 21, selfcal_pdf_bins = 4, selfcal_min_count = 6;
-inline constexpr double selfcal_search_width = 0.2;
+inline constexpr double selfcal_search_width = 0.2; // Legacy INI compatibility; the solver derives its interval.
 inline constexpr double gf_lim = 0.0015;
 inline constexpr double selfcal_fd_limit = 0.0015; // When the source FD cut is disabled.
 inline constexpr bcg::ShearCalibration calibration{0.0, 0.0, 0.0, 0.0}; // m1, m2, c1, c2

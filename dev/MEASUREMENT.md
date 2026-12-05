@@ -43,7 +43,18 @@ $$
 
 Only populated bins contribute. The full sample and each retained sample select their own global order statistics in $|G|$. A distributed byte-wise selection counts only prefixes containing requested boundaries. Rank $i\lfloor N/B\rfloor$ gives internal boundary $i$ for $B=$ `pdf-bins + 1` magnitude bins. This agrees with the single-rank ShapeNoise initialization and is independent of MPI partitioning. Tied magnitudes can give repeated boundaries.
 
-Each sample starts with the configured ESD half-width and brackets its minimum independently. The solver expands an unbracketed interval and compares the two quarter-point costs to the midpoint. Each side whose cost exceeds the midpoint by 20 contracts to its quarter point. The final fit uses a quadratic through 200 uniformly spaced trials. It requires positive curvature and an interior finite vertex. Each bin stores one status per component for the full sample and each deletion. Codes 0, 1, 2 and 3 represent success, too few pairs, failure to bracket and an invalid quadratic or contracted interval. Deleting a region with zero pairs returns the full fit exactly.
+Each component of the full sample and every retained sample independently computes
+
+$$
+s_{\mathrm{mean}}=\frac{\sum_i G_i}{\sum_i D_i},\qquad
+w_{\mathrm{seed}}=\sqrt{\frac{\sum_i(G_i-s_{\mathrm{mean}}D_i)^2}{\sum_iD_i^2}}.
+$$
+
+The initial interval is $[s_{\mathrm{mean}}-10w_{\mathrm{seed}},s_{\mathrm{mean}}+10w_{\mathrm{seed}}]$: its **total width is $20w_{\mathrm{seed}}$**. The sums use the actual retained pairs, including signed responses. The old positive `pdf-search-width` setting is still parsed and validated for INI compatibility but does not set this interval. An undefined mean, a nonpositive or nonfinite scale, or an unrepresentable interval returns the existing invalid-curve status; no alternate seed is substituted.
+
+The solver retains its existing independent bracketing and threshold-20 contraction. It expands an unbracketed interval and compares the two quarter-point costs to the midpoint. Each side whose cost exceeds the midpoint by 20 contracts to its quarter point. The final fit uses 200 uniformly spaced trials, with the quadratic solved in local scaled coordinates and its vertex mapped directly back to ESD units. The existing positive-curvature and finite interior-vertex requirements remain. The returned vertex is not evaluated with another sign-count scan and no additional cost or stability acceptance gate is applied.
+
+Each bin stores one status per component for the full sample and each deletion. Codes 0, 1, 2 and 3 represent success, too few pairs, failure to bracket and an invalid seed, quadratic or contracted interval. Deleting a region with zero pairs returns the full fit exactly.
 
 Samples requesting identical trials share the pair scan. The union of their magnitude edges gives full counts, and each sample subtracts its own region at its own boundaries. In each bin the cost is the squared signed count divided by twice the total count. A zero residual contributes to the total. [Quantile selection](../code/src/bcg_jackknife_edges.cpp) · [Trial histograms](../code/src/bcg_jackknife_histogram.cpp) · [Independent fits](../code/src/bcg_jackknife_fit.cpp)
 

@@ -29,7 +29,7 @@ The release archive includes an annotated template with every supported INI key.
 | `dz-err-k` | `0` | Add this factor times the source photo-z error to `dz-min`. Set `0` or `-9999.0` to use `dz-min` alone. |
 | `n-jack` | `400` | Target number of sky regions for measurement uncertainties. Use at least `2` for measurement only or `7` for `all`. The fit needs more usable regions than fitted radial bins. |
 | `pdf-bins` | `4` | Number of internal magnitude boundaries. Four boundaries give five absolute-residual bins. |
-| `pdf-search-width` | `256` | Initial ESD half-width in comoving \(h M_\odot/\mathrm{pc}^2\). Each component and deletion expands and contracts its own interval. |
+| `pdf-search-width` | `256` | Legacy positive value retained for INI compatibility. Each component and deletion now derives \(s_{\rm mean}=\sum G/\sum D\), \(w_{\rm seed}=\sqrt{\sum(G-s_{\rm mean}D)^2/\sum D^2}\), and starts at \(s_{\rm mean}\pm10w_{\rm seed}\). This key no longer controls the interval. |
 | `jackknife-weight` | `pair` | Use per-radius deleted pair fractions or choose `equal` for the ordinary delete-one covariance. A fit can override the measurement default. Pull uses the mode recorded by the fit. |
 
 With `dz-err-k` enabled, pairs require `z_source > z_lens + dz-min + dz-err-k × z_error` and a nonnegative source photo-z error. Set the error column with `ext-zp-err`. Its optional quality limits can be applied independently of `dz-err-k`.
@@ -123,7 +123,8 @@ Enter nonnegative CCD IDs in a list, such as `ccd-cut = [2, 31, 53, 61]`, to exc
 | `m1`, `m2`, `c1`, `c2` | `0` | Supply manual values when automatic calibration is off. Use `m1` and `m2` greater than `-1`. |
 | `gf-lim` | `0.0015` | Set the maximum absolute field distortion for each component. A positive value also sets the automatic calibration range from `-gf-lim` to `+gf-lim`. With this cut disabled, automatic calibration uses `0.0015` for the half-range. |
 | `selfcal-fd-bins` | `21` | Number of field-distortion intervals per component when automatic calibration is on. |
-| `selfcal-pdf-bins`, `selfcal-min-count`, `selfcal-search-width` | `4`, `6`, `0.2` | Keep the defaults for a standard automatic calibration. |
+| `selfcal-pdf-bins`, `selfcal-min-count` | `4`, `6` | Keep the defaults for a standard automatic calibration. |
+| `selfcal-search-width` | `0.2` | Legacy positive value retained for INI compatibility. Every FD bin derives the same mean/scale formula as ESD and starts at \(s_{\rm mean}\pm10w_{\rm seed}\), with total width \(20w_{\rm seed}\). This key no longer controls the interval. |
 
 ## Fit and figure
 

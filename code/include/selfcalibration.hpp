@@ -25,7 +25,7 @@ struct FdLineFit {
 
 // ==========================================
 // Structure: FdPdfFit
-// Method: Return the original cochko zero-centered PDF fit or an invalid point.
+// Method: Fit around sum(G)/sum(D) with a data-derived interval, or return an invalid point.
 // ==========================================
 struct FdPdfFit {
     double value = 0, sigma = 0;

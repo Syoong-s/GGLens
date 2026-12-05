@@ -33,7 +33,7 @@ struct Config {
     double dz_err_k = defaults::dz_err_k;
     CosmologyParameters cosmology;
     int n_r_bins = defaults::n_r_bins, n_jack = defaults::n_jack, pdf_bins = defaults::pdf_bins;
-    double pdf_search_width = 256; // Initial ESD half-width in h M_sun/pc^2.
+    double pdf_search_width = 256; // Legacy INI compatibility; the solver uses s_mean +/- 10*w_seed.
     std::optional<JackknifeWeight> jackknife_weight;
     int memory_mib = defaults::memory_mib;
     bool fd_corrected = defaults::fd_corrected, self_calibrate = defaults::self_calibrate;

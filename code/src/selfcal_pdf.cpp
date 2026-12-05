@@ -141,24 +141,43 @@ std::vector<double> chi2_grid(const bcg::PairStore &store, const std::vector<dou
 
 // ==========================================
 // Function: selfcal_fd_pdf
-// Method: Match cochko's zero-centered search, threshold-20 shrinking and 200-point fit.
+// Method: Start at sum(G)/sum(D) +/- 10*w, retaining threshold-20 shrinking and 200-point fitting.
 // ==========================================
 FdPdfFit selfcal_fd_pdf(const bcg::PairStore &store, int magnitude_bins, int min_count,
-                       double search_width, const bcg::ScratchSpace &scratch,
+                       double /* legacy_search_width */, const bcg::ScratchSpace &scratch,
                        std::size_t sort_bytes, MPI_Comm comm) {
     const std::int64_t local_n = store.count;
     std::int64_t total = 0;
     MPI_Allreduce(&local_n, &total, 1, MPI_INT64_T, MPI_SUM, comm);
     if (total < std::max(min_count, magnitude_bins+1)) return {};
+    // Retain the legacy width argument in the API; the initial total width is
+    // fixed at 20*w for this FD bin, with no replacement seed on failure.
+    std::array<long double, 2> sums{};
+    store.scan([&](const bcg::PairRecord &p) { sums[0] += p.gt; sums[1] += p.det; });
+    MPI_Allreduce(MPI_IN_PLACE, sums.data(), 2, MPI_LONG_DOUBLE, MPI_SUM, comm);
+    if (!(std::isfinite(sums[0]) && std::isfinite(sums[1]) && sums[1] != 0)) return {};
+    const long double mean = sums[0] / sums[1];
+    if (!std::isfinite(mean)) return {};
+    std::array<long double, 2> squares{};
+    store.scan([&](const bcg::PairRecord &p) {
+        const long double d = p.det;
+        const long double residual = std::fma(-mean, d, static_cast<long double>(p.gt));
+        squares[0] += residual * residual;
+        squares[1] += d * d;
+    });
+    MPI_Allreduce(MPI_IN_PLACE, squares.data(), 2, MPI_LONG_DOUBLE, MPI_SUM, comm);
+    const auto interval = bcg::pdf_search_interval(mean, squares[0], squares[1]);
+    if (!interval.valid) return {};
     const auto edges = equal_edges(store, magnitude_bins-1, total, scratch, sort_bytes, comm);
-    double left = -search_width, right = search_width;
+    double left = interval.lo, right = interval.hi;
     bool converged = false;
     for (int iter = 0; iter < 200; ++iter) {
-        const double mid = 0.5*(left+right);
-        const auto chi2 = chi2_grid(store, {0.5*(left+mid), 0.5*(right+mid), mid}, edges, comm);
+        const double mid = left + 0.5*(right-left);
+        const double quarter_left = left + 0.5*(mid-left), quarter_right = mid + 0.5*(right-mid);
+        const auto chi2 = chi2_grid(store, {quarter_left, quarter_right, mid}, edges, comm);
         bool changed = false;
-        if (chi2[0] > chi2[2]+20.0) { left = 0.5*(left+mid); changed = true; }
-        if (chi2[1] > chi2[2]+20.0) { right = 0.5*(right+mid); changed = true; }
+        if (chi2[0] > chi2[2]+20.0) { left = quarter_left; changed = true; }
+        if (chi2[1] > chi2[2]+20.0) { right = quarter_right; changed = true; }
         if (!changed) { converged = true; break; }
         if (!(right > left)) return {};
     }
@@ -168,8 +187,8 @@ FdPdfFit selfcal_fd_pdf(const bcg::PairStore &store, int magnitude_bins, int min
     const auto values = chi2_grid(store, grid, edges, comm);
     const auto coeff = bcg::solve_quadratic(grid, values);
     if (!(coeff[0] > 0) || !std::isfinite(coeff[0])) return {};
-    const double value = -coeff[1]/(2.0*coeff[0]);
-    const double sigma = 1.0/std::sqrt(2.0*coeff[0]);
+    const double value = coeff.vertex();
+    const double sigma = coeff.sigma();
     if (!std::isfinite(value) || !std::isfinite(sigma) || sigma <= 0 || value <= left || value >= right) return {};
     return {value, sigma, true};
 }

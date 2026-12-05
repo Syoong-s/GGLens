@@ -22,43 +22,74 @@ inline int f77_bin(double value, const std::vector<double> &edges) {
     return static_cast<int>(edges.size());
 }
 
+struct PdfSearchInterval {
+    double lo = 0, hi = 0;
+    bool valid = false;
+};
+
+// The requested initial total width is 20*w, centered on sum(G)/sum(D).
+// An undefined mean, zero/invalid width, or unrepresentable interval is invalid;
+// no alternative center or width is substituted.
+inline PdfSearchInterval pdf_search_interval(long double mean, long double residual_squares,
+                                             long double response_squares) {
+    if (!(std::isfinite(mean) && std::isfinite(residual_squares) &&
+          std::isfinite(response_squares) && residual_squares > 0 && response_squares > 0)) return {};
+    const long double width = std::sqrt(residual_squares / response_squares);
+    if (!(width > 0 && std::isfinite(width))) return {};
+    const double lo = static_cast<double>(mean - 10 * width);
+    const double hi = static_cast<double>(mean + 10 * width);
+    if (!(std::isfinite(lo) && std::isfinite(hi) && hi > lo && std::isfinite(hi - lo))) return {};
+    return {lo, hi, true};
+}
+
+// Coefficients remain in u=(trial-center)/scale coordinates. Mapping the vertex
+// and its curvature error directly avoids cancellation in global coefficients.
+struct QuadraticFit {
+    std::array<double, 3> coefficients{};
+    double center = 0, scale = 0;
+    double operator[](std::size_t i) const { return coefficients[i]; }
+    double vertex() const {
+        return std::fma(-coefficients[1] / (2 * coefficients[0]), scale, center);
+    }
+    double sigma() const { return scale / std::sqrt(2 * coefficients[0]); }
+};
+
 // ==========================================
 // Function: solve_quadratic
-// Method: Scaled least-squares quadratic fit through a 3x3 normal system.
+// Method: Local-coordinate least-squares fit through a 3x3 normal system.
 // ==========================================
-inline std::array<double, 3> solve_quadratic(const std::vector<double> &c,
-                                             const std::vector<double> &y) {
-    if (c.size() < 3) return {0, 0, 0};
+inline QuadraticFit solve_quadratic(const std::vector<double> &c,
+                                    const std::vector<double> &y) {
+    if (c.size() < 3 || c.size() != y.size()) return {};
     const double center = c[c.size()/2];
-    double scale = c.back() - c.front();
-    if (scale == 0) scale = 1;
-    double s[5] = {}, t[3] = {};
+    const double scale = c.back() - c.front();
+    if (!(std::isfinite(center) && std::isfinite(scale) && scale > 0)) return {};
+    long double s[5] = {}, t[3] = {};
     for (std::size_t i = 0; i < c.size(); ++i) {
-        const double u = (c[i] - center) / scale;
-        const double u2 = u*u;
+        if (!(std::isfinite(c[i]) && std::isfinite(y[i]))) return {};
+        const long double u = (static_cast<long double>(c[i]) - center) / scale;
+        const long double u2 = u*u;
         s[0] += 1; s[1] += u; s[2] += u2; s[3] += u2*u; s[4] += u2*u2;
         t[0] += y[i]; t[1] += u*y[i]; t[2] += u2*y[i];
     }
-    double a[3][4] = {{s[4], s[3], s[2], t[2]},
-                      {s[3], s[2], s[1], t[1]},
-                      {s[2], s[1], s[0], t[0]}};
+    long double a[3][4] = {{s[4], s[3], s[2], t[2]},
+                           {s[3], s[2], s[1], t[1]},
+                           {s[2], s[1], s[0], t[0]}};
     for (int col = 0; col < 3; ++col) {
         int pivot = col;
         for (int row = col+1; row < 3; ++row)
             if (std::abs(a[row][col]) > std::abs(a[pivot][col])) pivot = row;
-        if (std::abs(a[pivot][col]) < 1e-20) return {0, 0, 0};
+        if (std::abs(a[pivot][col]) < 1e-20) return {};
         for (int j = col; j < 4; ++j) std::swap(a[col][j], a[pivot][j]);
-        const double div = a[col][col];
+        const long double div = a[col][col];
         for (int j = col; j < 4; ++j) a[col][j] /= div;
         for (int row = 0; row < 3; ++row) if (row != col) {
-            const double f = a[row][col];
+            const long double f = a[row][col];
             for (int j = col; j < 4; ++j) a[row][j] -= f * a[col][j];
         }
     }
-    const double a1 = a[0][3] / (scale*scale);
-    const double a2 = a[1][3] / scale - 2*a1*center;
-    const double a3 = a[2][3] - a1*center*center - a2*center;
-    return {a1, a2, a3};
+    return {{static_cast<double>(a[0][3]), static_cast<double>(a[1][3]),
+             static_cast<double>(a[2][3])}, center, scale};
 }
 
 } // namespace bcg
