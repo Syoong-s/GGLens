@@ -4,7 +4,7 @@
 
 namespace bcg_esd {
 namespace {
-std::uint64_t response_work_bytes(int boundaries, int regions, int ranks) {
+std::uint64_t response_work_bytes(int boundaries, int regions, int ranks, bool diagnostics) {
     const auto bins = static_cast<std::uint64_t>(boundaries)+1;
     const auto slots = static_cast<std::uint64_t>(regions)+1;
     if (bins > static_cast<std::uint64_t>(std::numeric_limits<int>::max())/13/slots)
@@ -12,8 +12,14 @@ std::uint64_t response_work_bytes(int boundaries, int regions, int ranks) {
     // Four bounded pilot arrays (indices/local/global/distances), response
     // moments, retained PDF edges, small per-bin/per-region arrays and MPI
     // layouts. Trial histograms have been destroyed before response starts.
-    return 4ULL*65536*sizeof(double) + bins*slots*(13*sizeof(long double)+2*sizeof(double))
+    const auto response = 4ULL*65536*sizeof(double) + bins*slots*(13*sizeof(long double)+2*sizeof(double))
            + 128*bins + 64*slots + 16ULL*static_cast<std::uint64_t>(ranks) + 8192;
+    // Export runs after the estimator has released its work arrays. Two bounded
+    // six-column samples, global indices, MPI layouts and stream buffers fit in
+    // this separate allowance; diagnostic samples are released for each bin.
+    const auto diagnostic = diagnostics ? 16ULL*65536*sizeof(double)
+           + 32ULL*static_cast<std::uint64_t>(ranks) + 128*bins + 8192 : 0;
+    return std::max(response, diagnostic);
 }
 } // namespace
 // ==========================================
@@ -21,7 +27,7 @@ std::uint64_t response_work_bytes(int boundaries, int regions, int ranks) {
 // Method: Measure full and delete-one tangential and cross PDF_SYM estimates in one radial bin.
 // ==========================================
 Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
-                   const Config &cfg, MPI_Comm comm) {
+                   const Config &cfg, MPI_Comm comm, const std::string &response_diagnostic_path) {
     Result out;
     const int regions = stack.sample.regions;
     out.low = low;
@@ -46,7 +52,8 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
         bcg::pdf_histogram_bytes_per_slot(cfg.pdf_bins);
     int ranks = 0;
     MPI_Comm_size(comm,&ranks);
-    const auto response_bytes = cfg.reduced_shear_response ? response_work_bytes(cfg.pdf_bins,regions,ranks) : 0;
+    const auto response_bytes = cfg.reduced_shear_response
+        ? response_work_bytes(cfg.pdf_bins,regions,ranks,!response_diagnostic_path.empty()) : 0;
     const auto working_bytes = std::max(histogram_bytes,response_bytes);
     if (working_bytes > budget / 2)
         throw std::runtime_error("PDF/response work arrays exceed run.memory-mb budget");
@@ -57,6 +64,10 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
     if (cfg.reduced_shear_response)
         out.reduced_shear = bcg::measure_reduced_shear_response(pairs,stack.labels,pdf.edges[0][0],
                                                               estimates[0][0],regions,comm);
+    if (!response_diagnostic_path.empty() && cfg.reduced_shear_response &&
+            out.reduced_shear.status != bcg::ReducedShearStatus::valid)
+        bcg::write_reduced_shear_diagnostics(pairs,stack.labels,pdf.edges[0][0],estimates[0][0],
+                                            out.reduced_shear,regions,comm,response_diagnostic_path);
     out.removed_pairs = std::move(pdf.removed);
     out.measured = estimates[0][0].value;
     out.cross = estimates[1][0].value;
@@ -88,6 +99,11 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
                           << ", V=" << r.noise_information << ", dH=" << r.bandwidth_change
                           << ", dL=" << r.response_change;
             std::cout << std::endl;
+            if (!response_diagnostic_path.empty() && r.status != bcg::ReducedShearStatus::valid)
+                std::cout << "  Saved reduced-shear diagnostic sample: " << response_diagnostic_path
+                          << " (" << std::min<std::int64_t>(out.count,65536) << '/' << out.count
+                          << " pairs; " << (out.count <= 65536 ? "complete bin" : "stratified subsample")
+                          << ')' << std::endl;
         }
     }
     return out;

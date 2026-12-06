@@ -122,7 +122,8 @@ python-path = {args.python_path}
             return completed
         for order in (1, 2):
             failed = run(f"old-v2-order{order}", settings+f"reduced-shear-order = {order}\n")
-            check(failed.returncode != 0 and "Rerun measure" in failed.stderr and "reduced-shear-order=0" in failed.stderr,
+            check(failed.returncode != 0 and "Missing responses" in failed.stderr and "stage=measure" in failed.stderr
+                  and "reduced-shear-order=0" in failed.stderr,
                   f"old v2 measurement with order {order} explicitly asks for remeasurement")
         for name, option in (("bad-order", "reduced-shear-order = 3"),
                              ("bad-kappa", "reduced-shear-max-kappa = 0"),

@@ -1,8 +1,66 @@
 #include "bcg_esd.hpp"
+#include "bcg_archive.hpp"
 #include "esd_fit_backend.hpp"
 #include <iostream>
 
 namespace {
+// A separate directory per measurement keeps old failed-bin samples from being
+// mistaken for a later valid/disabled run with the same output prefix.
+std::string begin_response_diagnostics(const bcg_esd::Config &cfg, MPI_Comm comm) {
+    if (!cfg.reduced_shear_response || !cfg.reduced_shear_diagnostics) return {};
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    std::vector<std::string> directories;
+    if (!rank) {
+        const auto snapshot = bcg::fs::absolute(cfg.measurement_output);
+        bcg::fs::create_directories(snapshot.parent_path());
+        auto directory = (snapshot.parent_path() /
+            (snapshot.stem().string()+"_response_diagnostics.XXXXXX")).string();
+        if (!mkdtemp(directory.data()))
+            throw std::runtime_error("Cannot create reduced-shear diagnostic directory beside " + snapshot.string());
+        bcg::archive::publish(bcg::fs::path(directory)/"run.txt", [&](const auto &temporary) {
+            std::ofstream out(temporary);
+            out.exceptions(std::ios::badbit | std::ios::failbit);
+            out << "format=FQ_REDUCED_SHEAR_DIAGNOSTIC_RUN_V1\ncomplete=0\n";
+            out.close();
+        });
+        std::cout << "Reduced-shear diagnostic directory: " << directory << std::endl;
+        directories.push_back(std::move(directory));
+    }
+    bcg::broadcast_paths(directories, comm);
+    return directories.front();
+}
+
+void finish_response_diagnostics(const std::string &directory, const bcg_esd::Config &cfg,
+                                 const bcg_esd::Measurement &measurement) {
+    if (directory.empty()) return;
+    const bcg::fs::path destination(directory);
+    // Serialize this run exactly once into its unique directory, then publish
+    // the normal output from it. A concurrent writer to the normal output path
+    // cannot substitute a different snapshot into this diagnostic directory.
+    bcg_esd::write_measurement(destination/"measurement.bin",measurement);
+    bcg::archive::publish(cfg.measurement_output, [&](const auto &temporary) {
+        bcg::fs::copy_file(destination/"measurement.bin", temporary);
+    });
+    bcg::archive::publish(destination/"run.txt", [&](const auto &temporary) {
+        std::ofstream out(temporary);
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << "format=FQ_REDUCED_SHEAR_DIAGNOSTIC_RUN_V1\ncomplete=1\n"
+            << "snapshot=measurement.bin\n"
+            << "sample_limit=65536\n"
+            << "bin\tpairs\tstatus\tsample_file\n";
+        for (std::size_t i = 0; i < measurement.bins.size(); ++i) {
+            const auto &bin = measurement.bins[i];
+            const bool saved = bin.count > 0 && bin.reduced_shear.status != bcg::ReducedShearStatus::valid;
+            out << i+1 << '\t' << bin.count << '\t'
+                << bcg::reduced_shear_status_name(bin.reduced_shear.status) << '\t'
+                << (saved ? "bin_"+std::to_string(i+1)+".tsv" : "-") << '\n';
+        }
+        out.close();
+    });
+    std::cout << "Completed reduced-shear diagnostic run: " << directory << std::endl;
+}
+
 // ==========================================
 // Function: measure
 // Method: Measure the ESD and publish the data needed to fit it on a later run.
@@ -32,11 +90,17 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
                                          measurement.sources_after_cuts, comm);
     auto stack = bcg_esd::make_lens_stack(lenses, bins, cfg, comm);
     const auto edges = bcg_esd::radial_edges(cfg);
+    const auto response_diagnostic_directory = begin_response_diagnostics(cfg, comm);
     if (!rank) measurement.bins.reserve(cfg.n_r_bins);
     for (int i = 0; i < cfg.n_r_bins; ++i) {
         if (!rank) std::cout << "Measuring bin " << i + 1 << '/' << cfg.n_r_bins
                              << " R=[" << edges[i] << ',' << edges[i + 1] << ")" << std::endl;
-        auto result = bcg_esd::measure_bin(*bins[i], edges[i], edges[i + 1], stack, cfg, comm);
+        std::string response_diagnostic_path;
+        if (!response_diagnostic_directory.empty())
+            response_diagnostic_path = (bcg::fs::path(response_diagnostic_directory) /
+                ("bin_"+std::to_string(i+1)+".tsv")).string();
+        auto result = bcg_esd::measure_bin(*bins[i], edges[i], edges[i + 1], stack, cfg, comm,
+                                          response_diagnostic_path);
         bins[i]->release(); bins[i].reset();
         if (!rank) {
             std::cout << "bin " << i + 1 << '/' << cfg.n_r_bins << " pairs=" << result.count
@@ -58,7 +122,10 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
         measurement.fd_bins = cfg.selfcal_fd_bins;
         measurement.fd_limit = cfg.fd_limit();
     }
-    bcg_esd::write_measurement(cfg.measurement_output, measurement);
+    if (response_diagnostic_directory.empty())
+        bcg_esd::write_measurement(cfg.measurement_output, measurement);
+    else
+        finish_response_diagnostics(response_diagnostic_directory,cfg,measurement);
     std::cout << "Saved ESD measurement: " << cfg.measurement_output << std::endl;
 }
 

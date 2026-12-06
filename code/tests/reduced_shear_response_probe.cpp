@@ -7,8 +7,8 @@ int main(int argc, char **argv) {
     MPI_Init(&argc, &argv);
     int ranks = 0;
     MPI_Comm_size(MPI_COMM_WORLD, &ranks);
-    if (argc != 3 || ranks != 1 || !bcg::fs::path(argv[2]).is_absolute()) {
-        std::cerr << "Usage: response_probe INPUT ABSOLUTE_SCRATCH_DIRECTORY (one MPI rank)\n";
+    if ((argc != 3 && argc != 4) || ranks != 1 || !bcg::fs::path(argv[2]).is_absolute()) {
+        std::cerr << "Usage: response_probe INPUT ABSOLUTE_SCRATCH_DIRECTORY [DIAGNOSTIC_TSV] (one MPI rank)\n";
         MPI_Finalize(); return 2;
     }
     int code = 0;
@@ -41,6 +41,9 @@ int main(int argc, char **argv) {
         const bcg::ReplicaFit fitted{center, static_cast<bcg::PdfStatus>(pdf_status)};
         const auto response = bcg::measure_reduced_shear_response(
             store, labels, edges, fitted, regions, MPI_COMM_WORLD);
+        if (argc == 4)
+            bcg::write_reduced_shear_diagnostics(store, labels, edges, fitted, response,
+                                                regions, MPI_COMM_WORLD, argv[3]);
         std::cout << std::setprecision(17) << "MPI_RANKS=" << ranks << '\n'
                   << "RESULT status=" << static_cast<int>(response.status)
                   << " constant_beta=" << response.constant_beta

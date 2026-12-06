@@ -46,4 +46,16 @@ struct ReducedShearResponse {
 ReducedShearResponse measure_reduced_shear_response(const PairStore &pairs,
     const std::vector<int> &labels, const std::vector<double> &edges,
     const ReplicaFit &fit, int regions, MPI_Comm comm);
+
+// Optional read-only diagnostic export. All ranks must call it together. One
+// extra scan saves every pair when N<=65536, otherwise a fixed-seed stratified
+// sample of 65536 global (rank-concatenated) indices. Only rank zero writes.
+// This does not alter the response, fit, or pair values and is not a replacement
+// for the full data when complete_sample=0. Indices are not stable source IDs.
+// Explicit array storage on rank zero is bounded by 88*65536+16*ranks bytes
+// (5,767,168+16*ranks), excluding existing PairStore/MPI and stream buffers.
+void write_reduced_shear_diagnostics(const PairStore &pairs,
+    const std::vector<int> &labels, const std::vector<double> &edges,
+    const ReplicaFit &fit, const ReducedShearResponse &response,
+    int regions, MPI_Comm comm, const std::string &path);
 } // namespace bcg

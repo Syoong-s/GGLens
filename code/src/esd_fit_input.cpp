@@ -31,6 +31,44 @@ double table_number(std::istream &in) {
     return value;
 }
 
+// Report every unusable response before building a fit. A measurement snapshot
+// stores coefficients, not the original G/D/beta records: changing a fit option
+// cannot reconstruct coefficients that were never measured reliably.
+void require_reduced_shear_responses(const Measurement &measurement, const std::vector<int> &fit_bins) {
+    std::ostringstream details;
+    std::size_t unavailable = 0, missing = 0;
+    for (const int i : fit_bins) {
+        const auto &bin = measurement.bins[i];
+        const auto &response = bin.reduced_shear;
+        if (response.status == bcg::ReducedShearStatus::valid) continue;
+        ++unavailable;
+        missing += response.status == bcg::ReducedShearStatus::missing;
+        details << "\n  bin " << i+1 << ": R_eff=" << bin.effective
+                << ", pairs=" << bin.count
+                << ", status=" << bcg::reduced_shear_status_name(response.status)
+                << ", pilot=" << response.pilot_count;
+        if (std::isfinite(response.information) && std::isfinite(response.noise_information)
+                && response.noise_information > 0)
+            details << ", H/V=" << response.information/response.noise_information;
+    }
+    if (!unavailable) return;
+    std::ostringstream message;
+    message << "Reduced-shear responses are unavailable in " << unavailable << "/" << fit_bins.size()
+            << " fitted radial bins:" << details.str()
+            << "\nThe saved measurement contains response summaries, not the pair records needed to recompute them.";
+    if (missing)
+        message << "\nMissing responses: rerun stage=measure with measurement.reduced-shear-response=true using the current executable.";
+    if (unavailable > missing)
+        message << "\nResponse estimation was attempted but did not pass its checks."
+                << " Enabling reduced-shear-response again or rerunning only stage=fit cannot repair these entries."
+                << " Remeasure with measurement.reduced-shear-diagnostics=true to retain pair samples for investigation;"
+                << " insufficient statistical information may require wider radial bins or a larger sample.";
+    message << "\nThe corrected fit requires usable responses for its fitted bins;"
+            << " finite coefficients with weak/unstable status are not validated calibrations."
+            << " An explicitly requested historical, uncorrected diagnostic fit uses fit.reduced-shear-order=0.";
+    throw std::runtime_error(message.str());
+}
+
 FitInput from_measurement(Measurement &measurement, const path &source, JackknifeWeight weight, bool diagonal_only) {
     measurement.weight = weight;
     auto &bins = measurement.bins;
@@ -158,14 +196,10 @@ FitInput load_fit_input(const Config &cfg) {
     input.reduced_shear_max_kappa = cfg.reduced_shear_max_kappa;
     input.reduced_shear_max_tail = cfg.reduced_shear_max_tail;
     if (input.reduced_shear_order) {
+        require_reduced_shear_responses(measurement, input.bins);
         for (int i : input.bins) {
             const auto &bin = measurement.bins[i];
             const auto &r = bin.reduced_shear;
-            if (r.status != bcg::ReducedShearStatus::valid)
-                throw std::runtime_error("Reduced-shear response unavailable in radial bin " + std::to_string(i+1) +
-                    " (" + bcg::reduced_shear_status_name(r.status) +
-                    "). Rerun measure with measurement.reduced-shear-response=true and inspect its diagnostics. "
-                    "For an explicit historical uncorrected fit use fit.reduced-shear-order=0.");
             input.reduced_shear_response.insert(input.reduced_shear_response.end(), {r.beta1, r.beta2, r.beta_max});
             const auto first = jackknife_contributions(r.beta1, r.beta1_replicas, bin, weight);
             const auto second = jackknife_contributions(r.beta2, r.beta2_replicas, bin, weight);

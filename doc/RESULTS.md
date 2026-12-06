@@ -53,3 +53,21 @@ An unavailable value appears as `nan`. The table retains bins without complete j
 Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackknife-weight = equal` and `jackknife-weight = pair`, or `reduced-shear-order = 0`, `1`, and `2`. Choose a separate output directory for each fit. The current measurement format is version 3 and the chain and curve archives use version 4. Each fit records its measurement, weighting, reduced-shear order, domain limits and diagnostics, so that `pull` reproduces the fitted total and error bars using the saved choices. Current INI fit settings do not reinterpret a saved fit.
 
 Legacy version 2 measurements are usable with an explicit uncorrected fit. Legacy version 3 fit archives remain readable by `pull` as historical uncorrected results. A corrected fit needs a new measurement with valid saved response coefficients. The eight data columns are unchanged: `ESD_meas` remains the measured PDF-SYM proxy, while correction is applied to the model. Response coefficients and the saved fit mode appear in comment lines.
+
+## Reduced-shear diagnostic samples
+
+`[measurement] reduced-shear-diagnostics = true` creates a unique directory such as `measurement/ESD_results_measurement_response_diagnostics.Abc123/`. The log prints its full path. Old diagnostic directories are preserved, so a later measurement with the same output prefix cannot confuse old failed-bin records with a new valid response.
+
+| File inside that directory | Contents |
+| --- | --- |
+| `run.txt` | Run format, completion state and, after completion, a table of each bin's pair count, response status and sample filename. `complete=0` marks a measurement that has not completed. |
+| `measurement.bin` | An exact copy of the matching measurement snapshot, present after the measurement has been saved. `complete=1` is published only after this copy succeeds. |
+| `bin_N.tsv` | At most 65,536 projected pair records from failed, nonempty bin N; no file for a valid or empty bin. |
+
+Keep the directory together and use its own `measurement.bin` when examining samples. The export is optional and is not read by `fit`. A run with diagnostics disabled creates no new diagnostic directory.
+
+Each TSV includes `G_t`, `D_t`, stored `beta`, an internal selected-lens index, the jackknife region, and an exact integer global scan index. Its header gives the full PDF-SYM estimate, fixed PDF edges, response status, bandwidths, H/V ingredients, pair count and sampling completeness. These are the calibrated tangential inputs already used by this measurement; the export does not contain source images, a catalog source ID or individual pair radii. The scan index is not a source ID, and the internal lens index is not a catalog group ID.
+
+For at most 65,536 pairs, `complete_sample=1` means all those projected input rows are present. For larger bins, a fixed-seed stratified sample is saved and marked `complete_sample=0`; it must not be treated as the full bin. Reproducibility of the chosen sample assumes the same rank-concatenated scan order and C++ random-library implementation. Changing MPI partitioning can change the sampled rows.
+
+The snapshot format, measured ESD, jackknife replicas and response decisions are unchanged. Saving a diagnostic file does not validate a failed response or extend the physical range of the reduced-shear model.

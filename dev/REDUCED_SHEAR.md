@@ -2,7 +2,7 @@
 
 ## Observable and scope
 
-Fourier-Quad/PDF-SYM estimates reduced shear, `g = gamma/(1-kappa)`. The ESD estimator's pair denominator contains `beta = 1/Sigma_crit`, so the measured quantity is a PDF-SYM estimate of `g_t/beta`, whereas the former model predicted `DeltaSigma = gamma_t/beta`. Both use the existing comoving convention: radii in `Mpc/h`, surface densities in `h Msun/pc^2`, and reciprocal surface-density units for beta. Do not apply another `(1+z_l)^2` factor.
+In its calibrated weak-shear regime, Fourier-Quad/PDF-SYM estimates reduced shear, `g = gamma/(1-kappa)`. The ESD estimator's pair denominator contains `beta = 1/Sigma_crit`, so the measured quantity is a PDF-SYM estimate of `g_t/beta`, whereas the former model predicted `DeltaSigma = gamma_t/beta`. Both use the existing comoving convention: radii in `Mpc/h`, surface densities in `h Msun/pc^2`, and reciprocal surface-density units for beta. Do not apply another `(1+z_l)^2` factor.
 
 A model-independent correction cannot be recovered from a single DeltaSigma profile without additional information or boundary assumptions. Adding a constant sheet to Sigma changes convergence while leaving `DeltaSigma = mean(Sigma_inside)-Sigma` unchanged. This implementation uses the existing five-parameter mass model to supply Sigma. It does not add sampled parameters or forward-model the catalog at each MCMC step.
 
@@ -35,6 +35,16 @@ The recorded diagnostics are `H=sum A0^2/N`, its pairwise kernel-noise estimate 
 The same sums with each sky region subtracted provide response replicas. They keep the full fit, edges, pilot and bandwidths fixed. They are conditional uncertainty diagnostics, not fully refitted response estimates. The response workspace is explicitly included in the rank-local buffer allowance and MPI count checks.
 
 H/V is a local pair-contribution identifiability screen, not an independent-source significance guarantee when one source contributes to several lenses. The diagnostic covariance retains each radius's covariance between L1 and L2; it does not marginalize their correlation with the measured ESD or their cross-radius joint covariance.
+
+### Investigating unavailable responses
+
+The fit preflight now reports all unavailable fitted bins before starting the model or sampler. It distinguishes a missing response from an attempted response that failed its statistical checks. An existing v3 snapshot stores summary coefficients and conditional replicas; it cannot recover missing pair inputs or replicas that were saved as NaN. The preflight does not discard bins or substitute a source-geometry average.
+
+With `measurement.reduced-shear-diagnostics = true`, `measure` exports projected tangential inputs for nonempty failed bins through `write_reduced_shear_diagnostics`. All ranks take part; only root writes. At most 65,536 stratified global indices are selected, preserving integer indices without a double conversion. One additional scan gathers five double fields per retained row (`Gt`, `Dt`, stored beta, internal lens index, region); the root attaches the exact uint64 index. If the bin is smaller, every projected row is retained. The original estimator, pilot minimum, bandwidth factors and validity thresholds remain unchanged.
+
+The export's explicit root arrays require at most `5,767,168 + 16*ranks` bytes. The measurement buffer budget conservatively reserves 8 MiB plus rank/bin overhead, shared in time with the response workspace rather than added to it. This allowance excludes the existing PairStore cache and MPI library internals. The exporter uses atomic text publication and does not add a file hash. The main driver creates a unique diagnostic directory for each run, retains a byte-for-byte copy of the matching snapshot, and publishes `complete=1` only after that copy. A partial run remains marked incomplete. See [output format](../doc/RESULTS.md#reduced-shear-diagnostic-samples).
+
+These samples permit a finite-response or bandwidth study; they do not calibrate a large-shear image estimator, restore source identities shared across lenses, or validate within-bin position/selection modeling. In particular, widening kernels until adjacent coefficients agree is insufficient: broad kernels can erase real beta/noise dependence and produce stable but biased response ratios. A scientific estimator change requires bias and uncertainty tests against relevant pair populations, beyond merely passing H/V.
 
 ## Model at each proposal
 
@@ -86,6 +96,8 @@ The upper bound uses an inverse-F bracketing table and elementary bounds on a Ga
 The likelihood retains the original ESD jackknife covariance. At at most 129 retained draws, diagnostics estimate the additional conditional response uncertainty from the saved response replicas and compare it with ESD errors. They also report the fraction near either domain limit, signed response amplification, and a best-draw third-term indicator `beta_max^3 abs(T3)`. The latter is **not** an error bound for a signed PDF-SYM response. A large diagnostic requires scientific review, stronger radial cuts or a more complete estimator model; it is not silently absorbed into an error bar or treated as negligible.
 
 No universal one-percent accuracy claim follows from these priors. For example, strongly cancelling signed responses can amplify higher-order terms even at small kappa. Synthetic Gaussian and offset-profile tests validate representative regimes and deliberately include such failure cases. The upgrade does not model photo-z posteriors, source selection/magnification bias, lens-mass scatter or within-bin radius dependence. It retains the existing representative-radius and effective-lens-population approximations.
+
+A convergence limit is also not a large-shear calibration: a point stellar component can have zero local convergence at nonzero radius while producing substantial shear. Replacing the convergence expansion with an exact denominator alone does not remove the higher-order response of the original image estimators. Applying the model at radii such as 0.01 Mpc/h requires actual pair statistics, a justified stellar profile and calibration across the relevant shear range. See [Sun et al. 2025, the distinction between perturbative FQ and non-perturbative FQN](https://arxiv.org/abs/2508.10319). The diagnostic export introduced here does not provide that image-level calibration or replace the existing domain priors.
 
 Factoring a bin's prediction into Lq times Tq assumes that the geometry/noise response can be separated from the physical lens population represented by that bin. The catalog injection tests fix lens redshift and radius and give all sources common physical DeltaSigma and Sigma. They do not validate this factorization for broad or correlated lens populations; an analysis requiring tighter accuracy needs sample-matched injection tests.
 

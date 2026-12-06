@@ -1,4 +1,5 @@
 #include "bcg_reduced_shear.hpp"
+#include "bcg_archive.hpp"
 #include <numeric>
 #include <random>
 
@@ -280,5 +281,135 @@ ReducedShearResponse measure_reduced_shear_response(const PairStore &pairs,
         }
     }
     return out;
+}
+
+void write_reduced_shear_diagnostics(const PairStore &pairs,
+    const std::vector<int> &labels, const std::vector<double> &edges,
+    const ReplicaFit &fit, const ReducedShearResponse &response,
+    int regions, MPI_Comm comm, const std::string &path) {
+    int rank = 0, ranks = 0;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &ranks);
+    if (ranks <= 0) throw std::runtime_error("Invalid reduced-shear diagnostic communicator");
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(ranks));
+    MPI_Allgather(&pairs.count, 1, MPI_INT64_T, counts.data(), 1, MPI_INT64_T, comm);
+    std::uint64_t total = 0, local_begin = 0;
+    for (int r = 0; r < ranks; ++r) {
+        if (counts[r] < 0 || static_cast<std::uint64_t>(counts[r]) >
+            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())-total)
+            throw std::runtime_error("Reduced-shear diagnostic pair count overflow");
+        if (r == rank) local_begin = total;
+        total += static_cast<std::uint64_t>(counts[r]);
+    }
+    constexpr std::size_t columns = 5; // Gt, Dt, beta, internal lens index, region.
+    const auto samples = static_cast<std::size_t>(std::min<std::uint64_t>(maximum_pilot, total));
+    const auto indices = samples ? pilot_indices(total, samples) : std::vector<std::uint64_t>{};
+    const auto local_end = local_begin+static_cast<std::uint64_t>(pairs.count);
+    auto next = std::lower_bound(indices.begin(), indices.end(), local_begin);
+    const auto end = std::lower_bound(indices.begin(), indices.end(), local_end);
+    const auto local_samples = static_cast<std::size_t>(end-next);
+    if (samples > static_cast<std::size_t>(std::numeric_limits<int>::max())/columns)
+        throw std::runtime_error("Reduced-shear diagnostic MPI count overflow");
+    std::vector<double> local(columns*local_samples);
+    std::size_t kept = 0;
+    std::uint64_t position = local_begin;
+    int invalid = regions <= 0;
+    pairs.scan([&](const PairRecord &pair) {
+        const bool valid_lens = pair.lens >= 0 && static_cast<std::size_t>(pair.lens) < labels.size();
+        const int region = valid_lens ? labels[pair.lens] : -1;
+        if (!valid_lens || region < 0 || region >= regions || position >= local_end) invalid = 1;
+        if (next != end && *next == position) {
+            const auto first = columns*kept;
+            local[first] = pair.gt;
+            local[first+1] = pair.det;
+            local[first+2] = pair.beta;
+            local[first+3] = pair.lens;
+            local[first+4] = region;
+            ++kept;
+            ++next;
+        }
+        ++position;
+    });
+    if (next != end || kept != local_samples || position != local_end) invalid = 1;
+    MPI_Allreduce(MPI_IN_PLACE, &invalid, 1, MPI_INT, MPI_MAX, comm);
+    if (invalid)
+        throw std::runtime_error("Invalid pair counts or lens/region labels in reduced-shear diagnostic export");
+
+    // Requested indices and contiguous rank ranges determine receive sizes
+    // without broadcasting any sampled rows. Gatherv preserves rank order, so
+    // the root can attach exact uint64 indices without casting them to double.
+    std::vector<int> receive_counts, displacements;
+    std::vector<double> gathered;
+    if (rank == 0) {
+        receive_counts.resize(static_cast<std::size_t>(ranks));
+        displacements.resize(static_cast<std::size_t>(ranks));
+        std::uint64_t start = 0;
+        std::size_t offset = 0;
+        for (int r = 0; r < ranks; ++r) {
+            const auto finish = start+static_cast<std::uint64_t>(counts[r]);
+            const auto first = std::lower_bound(indices.begin(), indices.end(), start);
+            const auto last = std::lower_bound(indices.begin(), indices.end(), finish);
+            const auto number = columns*static_cast<std::size_t>(last-first);
+            receive_counts[r] = static_cast<int>(number);
+            displacements[r] = static_cast<int>(offset);
+            offset += number;
+            start = finish;
+        }
+        if (offset != columns*samples)
+            throw std::runtime_error("Incomplete reduced-shear diagnostic sample partition");
+        gathered.resize(columns*samples);
+    }
+    MPI_Gatherv(local.data(), static_cast<int>(local.size()), MPI_DOUBLE,
+                gathered.data(), receive_counts.data(), displacements.data(), MPI_DOUBLE, 0, comm);
+    if (rank != 0) return;
+    if (path.empty()) throw std::runtime_error("Empty reduced-shear diagnostic output path");
+    archive::publish(fs::path(path), [&](const auto &temporary) {
+        std::ofstream out(temporary, std::ios::out | std::ios::trunc);
+        if (!out) throw std::runtime_error("Cannot write reduced-shear diagnostics: " + path);
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << std::setprecision(std::numeric_limits<double>::max_digits10)
+            << "# format=FQ_REDUCED_SHEAR_DIAGNOSTICS_V1\n"
+            << "# method=pdf-sym-boundary-knn-v1\n"
+            << "# sampling_method=stratified-global-index-mt19937_64-v1\n"
+            << "# sampling_seed=0x525350444653594d\n"
+            << "# total_pairs=" << total << '\n'
+            << "# sample_count=" << samples << '\n'
+            << "# complete_sample=" << (total == samples ? 1 : 0) << '\n'
+            << "# sample_note=" << (total == samples ? "All projected pairs are present."
+                  : "Random stratified subset only; this is not the full PDF-SYM data.") << '\n'
+            << "# global_index_definition=Zero-based concatenation by MPI rank and PairStore scan order; not a source ID.\n"
+            << "# lens_index_definition=Zero-based internal selected-lens index; not a catalog group ID.\n"
+            << "# determinism=Fixed seed for the same global scan order and C++ library implementation.\n"
+            << "# mpi_ranks=" << ranks << '\n'
+            << "# regions=" << regions << '\n'
+            << "# full_fit=" << fit.value << '\n'
+            << "# full_fit_status=" << static_cast<unsigned>(fit.status) << '\n'
+            << "# status=" << reduced_shear_status_name(response.status) << '\n'
+            << "# status_code=" << static_cast<unsigned>(response.status) << '\n'
+            << "# constant_beta=" << response.constant_beta << '\n'
+            << "# response_pilot_count=" << response.pilot_count << '\n'
+            << "# L1=" << response.beta1 << '\n'
+            << "# L2=" << response.beta2 << '\n'
+            << "# beta_min=" << response.beta_min << '\n'
+            << "# beta_max=" << response.beta_max << '\n'
+            << "# H=" << response.information << '\n'
+            << "# V=" << response.noise_information << '\n'
+            << "# dH=" << response.bandwidth_change << '\n'
+            << "# dL=" << response.response_change << '\n'
+            << "# pdf_edges=";
+        for (std::size_t i = 0; i < edges.size(); ++i) out << (i ? " " : "") << edges[i];
+        out << "\n# kernel_widths=";
+        for (std::size_t i = 0; i < response.bandwidths.size(); ++i)
+            out << (i ? " " : "") << response.bandwidths[i];
+        out << "\n# kernel_width_order=0, positive PDF edges, then negative PDF edges\n"
+            << "global_index\tG_t\tD_t\tbeta\tlens_index\tregion\n";
+        for (std::size_t i = 0; i < samples; ++i) {
+            const auto first = columns*i;
+            out << indices[i] << '\t' << gathered[first] << '\t' << gathered[first+1]
+                << '\t' << gathered[first+2] << '\t' << static_cast<std::int64_t>(gathered[first+3])
+                << '\t' << static_cast<int>(gathered[first+4]) << '\n';
+        }
+        out.close();
+    });
 }
 } // namespace bcg

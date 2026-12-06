@@ -139,6 +139,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.n-jack", &c.n_jack},
         {"measurement.pdf-bins", &c.pdf_bins},
         {"measurement.reduced-shear-response", &c.reduced_shear_response},
+        {"measurement.reduced-shear-diagnostics", &c.reduced_shear_diagnostics},
         {"measurement.pdf-search-width", &c.pdf_search_width},
         {"measurement.jackknife-weight", &c.jackknife_weight},
         {"group_columns.id", &group.id},
@@ -288,6 +289,8 @@ void apply_ini(Config &c, const std::string &text) {
 // ==========================================
 void validate_measurement_config(Config &c) {
     if (!c.self_calibrate) c.calibration.validate();
+    if (c.reduced_shear_diagnostics && !c.reduced_shear_response)
+        throw std::runtime_error("measurement.reduced-shear-diagnostics requires reduced-shear-response=true");
     if (c.group_list.empty() || c.shear_list.empty())
         throw std::runtime_error("run.group-list and run.shear-list must be set for measurement");
     validate_cosmology(c.cosmology);

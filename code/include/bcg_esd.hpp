@@ -39,6 +39,7 @@ struct Config {
     int memory_mib = defaults::memory_mib;
     bool fd_corrected = defaults::fd_corrected, self_calibrate = defaults::self_calibrate;
     bool reduced_shear_response = true;
+    bool reduced_shear_diagnostics = false; // Save bounded pair samples for failed responses.
     int selfcal_fd_bins = defaults::selfcal_fd_bins, selfcal_pdf_bins = defaults::selfcal_pdf_bins;
     int selfcal_min_count = defaults::selfcal_min_count;
     double selfcal_search_width = defaults::selfcal_search_width;
@@ -153,7 +154,7 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
     const bcg::ShearLayout &layout, Config &cfg,
     const bcg::ScratchSpace &scratch, std::int64_t &sources_after_cuts, MPI_Comm comm);
 Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
-                   const Config &cfg, MPI_Comm comm);
+                   const Config &cfg, MPI_Comm comm, const std::string &response_diagnostic_path = {});
 Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight, bool diagonal_only = false);
 std::vector<double> jackknife_contributions(double full, const std::vector<double> &replicas,
     const Result &bin, JackknifeWeight weight);
