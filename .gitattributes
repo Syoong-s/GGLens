@@ -10,6 +10,7 @@
 /code/src/*.cpp -export-ignore
 /code/script -export-ignore
 /code/script/esd_nfw.py -export-ignore
+/code/script/esd_reduced_shear.py -export-ignore
 /code/script/esd_two_halo.py -export-ignore
 /code/script/esd_archive.py -export-ignore
 /code/script/esd_profiles.py -export-ignore
