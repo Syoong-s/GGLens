@@ -44,13 +44,15 @@ def evaluate_profile_draws(problem, posterior, best_index, limit, seed):
 
     model = problem.model
     two_halo = TwoHalo(radius, model.correlation, model.mean_density)
-    curves = np.empty((2, len(radius), len(theta)), dtype="<f8")
+    curves = np.empty((3 if problem.reduced_shear_order else 2, len(radius), len(theta)), dtype="<f8")
     batch = 256
     for first in range(0, len(theta), batch):
         last = min(len(theta), first + batch)
-        _, one, two = model.components(theta[first:last], radius, two_halo)
-        curves[0, :, first:last] = one.T
-        curves[1, :, first:last] = two.T
+        prediction = problem.prediction(theta[first:last], radius, two_halo)
+        curves[0, :, first:last] = prediction["one"].T
+        curves[1, :, first:last] = prediction["two"].T
+        if problem.reduced_shear_order:
+            curves[2, :, first:last] = prediction["correction"].T
     if not np.all(np.isfinite(curves)):
         raise ValueError("Non-finite ESD profile in the retained posterior")
     return CurveArchive(len(radius), extra_radii, indices, rows, best_row, curves)
@@ -58,9 +60,12 @@ def evaluate_profile_draws(problem, posterior, best_index, limit, seed):
 
 def curve_terms(curves, observed_radii, stellar_mass):
     radius = curves.radius(observed_radii)
-    one, two = curves.components
+    one, two = curves.components[:2]
     stellar = stellar_profile(radius, stellar_mass)[:, None]
-    return radius, stellar, one, two, (stellar + one) + two
+    total = (stellar+one)+two
+    if len(curves.components) == 3:
+        total = total+curves.components[2]
+    return radius, stellar, one, two, total
 
 
 def restore_draws(curves, observed_radii, stellar_mass):
@@ -76,7 +81,10 @@ def plot_profiles(curves, observed_radii, stellar_mass):
     """Prepare all best-fit curves and the posterior bands for their sum."""
     radius, stellar, one, two, total = curve_terms(curves, observed_radii, stellar_mass)
     row = curves.best_row
-    best = np.column_stack((stellar[:, 0], one[:, row], two[:, row], total[:, row]))
+    terms = [stellar[:, 0], one[:, row], two[:, row]]
+    if len(curves.components) == 3:
+        terms.append(curves.components[2, :, row])
+    best = np.column_stack((*terms, total[:, row]))
     quantiles = np.percentile(total[:, curves.rows], PERCENTILES, axis=1)
     return Profiles(radius, best, quantiles[:, :, None])
 
@@ -88,6 +96,6 @@ def split_one_halo(profiles, parameters, omega_m):
     r180 = halo_radius(mass, RHO_CRITICAL * omega_m)
     scale_radius, normalization = nfw_scales(mass, concentration, r180)
     centered = (normalization * (f_cen * nfw_esd(profiles.radius/scale_radius)))[0]
-    stellar, one, two, total = profiles.best.T
-    best = np.column_stack((stellar, centered, one - centered, two, total))
+    stellar, one, *rest = profiles.best.T
+    best = np.column_stack((stellar, centered, one-centered, *rest))
     return Profiles(profiles.radius, best, profiles.quantiles)

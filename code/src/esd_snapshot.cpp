@@ -6,7 +6,72 @@
 namespace bcg_esd {
 namespace {
 constexpr char magic[] = "FQESDMEA";
-constexpr std::uint32_t version = 2;
+constexpr std::uint32_t version = 3;
+
+void write_response(bcg::archive::Writer &out, const bcg::ReducedShearResponse &r, int regions) {
+    out.put(static_cast<std::uint8_t>(r.status));
+    out.put(static_cast<std::uint8_t>(r.constant_beta));
+    out.put(r.pilot_count);
+    const double values[] = {r.beta1, r.beta2, r.beta_min, r.beta_max, r.information,
+        r.noise_information, r.bandwidth_change, r.response_change};
+    out.write(values, std::size(values));
+    out.put(static_cast<std::uint32_t>(r.bandwidths.size()));
+    out.write(r.bandwidths.data(), r.bandwidths.size());
+    for (const auto *replicas : {&r.beta1_replicas, &r.beta2_replicas}) {
+        if (replicas->empty()) {
+            for (int i = 0; i < regions; ++i) out.put(std::numeric_limits<double>::quiet_NaN());
+        } else {
+            if (replicas->size() != static_cast<std::size_t>(regions))
+                throw std::runtime_error("Invalid reduced-shear response replica count");
+            out.write(replicas->data(), replicas->size());
+        }
+    }
+}
+
+bcg::ReducedShearResponse read_response(bcg::archive::Reader &in, int regions) {
+    bcg::ReducedShearResponse r;
+    r.status = static_cast<bcg::ReducedShearStatus>(in.get<std::uint8_t>());
+    const auto constant = in.get<std::uint8_t>();
+    r.constant_beta = constant != 0;
+    r.pilot_count = in.get<std::int64_t>();
+    double values[8];
+    in.read(values, std::size(values));
+    r.beta1 = values[0]; r.beta2 = values[1]; r.beta_min = values[2]; r.beta_max = values[3];
+    r.information = values[4]; r.noise_information = values[5];
+    r.bandwidth_change = values[6]; r.response_change = values[7];
+    const auto widths = in.get<std::uint32_t>();
+    if (r.status > bcg::ReducedShearStatus::unstable_response || constant > 1 ||
+        r.pilot_count < 0 ||
+        in.remaining() < 8ULL*(widths + 2ULL*regions + 1))
+        throw std::runtime_error("Invalid reduced-shear response record");
+    r.bandwidths.resize(widths);
+    in.read(r.bandwidths.data(), widths);
+    for (double h : r.bandwidths)
+        if (!(h > 0 && std::isfinite(h))) throw std::runtime_error("Invalid response kernel width");
+    r.beta1_replicas.resize(regions);
+    r.beta2_replicas.resize(regions);
+    in.read(r.beta1_replicas.data(), regions);
+    in.read(r.beta2_replicas.data(), regions);
+    if (r.status == bcg::ReducedShearStatus::valid &&
+        !(std::isfinite(r.beta1) && std::isfinite(r.beta2) && r.beta_min > 0 &&
+          r.beta_max >= r.beta_min && std::isfinite(r.beta_max)))
+        throw std::runtime_error("Invalid reduced-shear response coefficients");
+    if (r.status == bcg::ReducedShearStatus::valid) {
+        if (r.constant_beta) {
+            if (r.beta_min != r.beta_max || r.beta1 != r.beta_min ||
+                r.beta2 != r.beta1*r.beta1 || widths ||
+                r.bandwidth_change != 0 || r.response_change != 0)
+                throw std::runtime_error("Invalid constant-geometry response identity");
+        } else if (widths < 3 || widths % 2 != 1 ||
+                   !(r.pilot_count >= 512 && r.information > 9*r.noise_information &&
+                     r.noise_information >= 0 && std::isfinite(r.information) &&
+                     std::isfinite(r.noise_information) && r.bandwidth_change >= 0 &&
+                     r.bandwidth_change <= 0.25 && r.response_change >= 0 && r.response_change <= 0.05)) {
+            throw std::runtime_error("Invalid PDF-SYM response diagnostics");
+        }
+    }
+    return r;
+}
 
 std::string calibration_summary(const Measurement &measurement) {
     std::ostringstream out;
@@ -59,6 +124,7 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
             for (const auto &component : bin.pdf_status)
                 for (auto status : component) out.put(static_cast<std::uint8_t>(status));
         }
+        for (const auto &bin : m.bins) write_response(out, bin.reduced_shear, sample.regions);
         out.seal();
     });
 }
@@ -71,7 +137,7 @@ Measurement read_measurement(const bcg::fs::path &path) {
         if (std::string(prefix, sizeof(prefix)) != magic)
             throw std::runtime_error("Unsupported measurement snapshot format");
         const auto saved_version = in.get<std::uint32_t>();
-        if (saved_version != version)
+        if (saved_version != 2 && saved_version != version)
             throw std::runtime_error("Unsupported measurement snapshot version " + std::to_string(saved_version) +
                 " (expected " + std::to_string(version) + "). Rerun the measure stage with this binary.");
         const auto center = in.get<std::uint32_t>();
@@ -118,7 +184,9 @@ Measurement read_measurement(const bcg::fs::path &path) {
         m.weight = static_cast<JackknifeWeight>(weight);
         const std::uint64_t expected = 4ULL*regions + 8ULL*(2 + 5ULL*n + 3ULL*n*regions)
                                      + 2ULL*n*(1ULL+regions);
-        if (in.remaining() != expected) throw std::runtime_error("Invalid measurement snapshot length");
+        const auto minimum = expected + (saved_version >= 3 ? n*(78ULL + 16ULL*regions) : 0);
+        if ((saved_version == 2 && in.remaining() != expected) || in.remaining() < minimum)
+            throw std::runtime_error("Invalid measurement snapshot length");
         m.groups_per_region.resize(regions);
         for (auto &groups : m.groups_per_region) {
             const auto count = in.get<std::uint32_t>();
@@ -161,6 +229,8 @@ Measurement read_measurement(const bcg::fs::path &path) {
                 for (auto &code : component) code = static_cast<bcg::PdfStatus>(in.get<std::uint8_t>());
             }
         }
+        if (saved_version >= 3)
+            for (auto &bin : m.bins) bin.reduced_shear = read_response(in, sample.regions);
         m.id = in.verify();
         for (const auto &bin : m.bins) {
             auto remaining = bin.count;
@@ -202,6 +272,13 @@ std::string format_esd_table(const Measurement &m, const std::string &source) {
     if (m.calibration_sources >= 0)
         out << "# Self-calibration: Cartesian unique all-R union, sources=" << m.calibration_sources
             << ", FD interval=[" << -m.fd_limit << ',' << m.fd_limit << "], bins=" << m.fd_bins << '\n';
+    out << "# ESD_meas is the PDF-SYM reduced-shear proxy; model-side correction uses saved response moments.\n";
+    out << "# reduced_shear_response_method=pdf-sym-boundary-knn-v1 (snapshot v3; missing in v2)\n";
+    for (std::size_t i = 0; i < m.bins.size(); ++i) {
+        const auto &r = m.bins[i].reduced_shear;
+        out << "# reduced_shear bin=" << i+1 << " status=" << bcg::reduced_shear_status_name(r.status)
+            << " L1=" << r.beta1 << " L2=" << r.beta2 << " beta_max=" << r.beta_max << '\n';
+    }
     for (const auto &bin : m.bins)
         out << bin.low << ' ' << bin.high << ' ' << bin.effective << ' ' << bin.count << ' '
             << bin.measured << ' ' << bin.sigma << ' ' << bin.cross << ' ' << bin.cross_sigma << '\n';

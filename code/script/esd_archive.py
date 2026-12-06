@@ -1,10 +1,11 @@
 """Versioned binary fit archives. The current fit points to one committed pair of files."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import fcntl
 from functools import cached_property
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from tempfile import mkdtemp
 import numpy as np
 
 
-VERSION = 3
+VERSION = 4
 CHAIN_MAGIC = b"FQCHAIN1"
 CURVE_MAGIC = b"FQCURVE1"
 CHAIN_HEADER = struct.Struct("<8sI32sQ4IQ4I")
@@ -35,9 +36,9 @@ def read_header(stream, header, expected_magic):
     magic, version, *fields = header.unpack(read_exact(stream, header.size))
     if magic != expected_magic:
         raise ValueError(f"Invalid fit archive format: {stream.name}")
-    if version != VERSION:
-        raise ValueError(f"Unsupported fit archive version {version} (expected {VERSION}). Rerun the fit stage.")
-    return fields
+    if version not in (3, VERSION):
+        raise ValueError(f"Unsupported fit archive version {version} (expected 3 or {VERSION}). Rerun the fit stage.")
+    return version, fields
 
 
 def pad_numeric_block(stream, writing=False):
@@ -93,6 +94,8 @@ class ChainArchive:
     diagnostics: np.ndarray
     states: np.ndarray
     jackknife_weight: int
+    metadata: dict = field(default_factory=lambda: {"reduced_shear": {"order": 0}})
+    version: int = VERSION
 
     @cached_property
     def starts(self):
@@ -156,13 +159,21 @@ def archive_id(chain, curves):
     for values in (chain.mask, chain.diagnostics, chain.states,
                    curves.extra_radii, curves.chain_indices, curves.rows, curves.components):
         signature.update(memoryview(values).cast("B"))
+    if chain.version >= 4:
+        signature.update(struct.pack("<I", curves.components.shape[0]))
+        signature.update(metadata_bytes(chain))
     return signature.digest()
+
+
+def metadata_bytes(chain):
+    return json.dumps(chain.metadata, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def read_chain(path):
     with path.open("rb") as stream:
+        version, fields = read_header(stream, CHAIN_HEADER, CHAIN_MAGIC)
         (fit_id, source_id, ensembles, steps, walkers, burn, unique,
-         seed, source_size, title_size, weight) = read_header(stream, CHAIN_HEADER, CHAIN_MAGIC)
+         seed, source_size, title_size, weight) = fields
         samples = ensembles * steps * walkers
         if (min(ensembles, steps, walkers) < 1
                 or samples > (2**31 - 1) // 6 or not ensembles * walkers <= unique <= samples
@@ -174,17 +185,32 @@ def read_chain(path):
         pad_numeric_block(stream)
         diagnostics = map_array(stream, "<f8", (ensembles, 6))
         states = map_array(stream, "<f8", (6, unique))
+        metadata = {"reduced_shear": {"order": 0}}
+        if version >= 4:
+            size, = struct.unpack("<I", read_exact(stream, 4))
+            if size > 1024*1024:
+                raise ValueError("Invalid fit metadata length")
+            metadata = json.loads(read_exact(stream, size).decode("utf-8"))
+            if (not isinstance(metadata, dict) or not isinstance(metadata.get("reduced_shear"), dict)
+                    or metadata["reduced_shear"].get("order") not in (0, 1, 2)):
+                raise ValueError("Invalid reduced-shear fit metadata")
         expect_end(stream)
     return ChainArchive(fit_id, source_id, source, title, (ensembles, steps, walkers),
-                        burn, seed, mask, diagnostics, states, weight)
+                        burn, seed, mask, diagnostics, states, weight, metadata, version)
 
 
 def read_curves(path, chain):
     with path.open("rb") as stream:
-        fit_id, radius_count, added, draws, unique, best = read_header(stream, CURVE_HEADER, CURVE_MAGIC)
+        version, fields = read_header(stream, CURVE_HEADER, CURVE_MAGIC)
+        fit_id, radius_count, added, draws, unique, best = fields
+        components_count = 2
+        if version >= 4:
+            components_count, = struct.unpack("<I", read_exact(stream, 4))
+        expected_components = 3 if chain.metadata["reduced_shear"]["order"] else 2
         if (not 2 <= radius_count <= 436
                 or added > radius_count or not 1 <= draws <= math.prod(chain.shape)
-                or not 1 <= unique <= draws + 1 or best >= unique):
+                or not 1 <= unique <= draws + 1 or best >= unique
+                or version != chain.version or components_count != expected_components):
             raise ValueError(f"Invalid ESD curve archive header: {path}")
         if fit_id != chain.fit_id:
             raise ValueError("Chain and ESD curve archives have different fit IDs")
@@ -192,7 +218,7 @@ def read_curves(path, chain):
         extra_radii = map_array(stream, "<f8", (added,))
         indices = map_array(stream, "<u4", (draws,))
         rows = map_array(stream, "<u4", (draws,))
-        components = map_array(stream, "<f8", (2, radius_count, unique))
+        components = map_array(stream, "<f8", (components_count, radius_count, unique))
         expect_end(stream)
     if (indices[-1] >= math.prod(chain.shape) or np.any(indices[1:] <= indices[:-1])
             or np.any(rows >= unique)):
@@ -239,6 +265,9 @@ def write_chain(path, chain):
         pad_numeric_block(stream, writing=True)
         chain.diagnostics.tofile(stream)
         chain.states.tofile(stream)
+        metadata = metadata_bytes(chain)
+        stream.write(struct.pack("<I", len(metadata)))
+        stream.write(metadata)
 
 
 def write_curves(path, curves, fit_id):
@@ -246,6 +275,7 @@ def write_curves(path, curves, fit_id):
         stream.write(CURVE_HEADER.pack(CURVE_MAGIC, VERSION, fit_id, curves.radius_count,
                                        len(curves.extra_radii), len(curves.chain_indices),
                                        curves.components.shape[-1], curves.best_row))
+        stream.write(struct.pack("<I", curves.components.shape[0]))
         pad_numeric_block(stream, writing=True)
         curves.extra_radii.tofile(stream)
         curves.chain_indices.tofile(stream)
@@ -271,7 +301,11 @@ def save_fit(archive, samples, diagnostics, curves, context):
     source_id, burn, seed = (context[key] for key in ("measurement_id", "burn_in", "seed"))
     source = os.path.relpath(context["measurement_path"], archive.parent)
     chain = ChainArchive(b"", source_id, source, context["title"], shape, burn, seed, mask,
-                         diagnostics, states, weight)
+                         diagnostics, states, weight,
+                         {"reduced_shear": context.get("reduced_shear", {"order": 0})})
+    expected_components = 3 if chain.metadata["reduced_shear"]["order"] else 2
+    if curves.components.shape[0] != expected_components:
+        raise ValueError("ESD curve components do not match the saved reduced-shear mode")
     chain.fit_id = archive_id(chain, curves)
 
     generation_prefix = f".{archive.name}.fit-"

@@ -5,15 +5,19 @@
 namespace bcg {
 // ==========================================
 // Structure: PairRecord
-// Method: Store four double PDF inputs and the lens ID; accumulate R separately.
+// Method: Store four double PDF inputs, the lens ID, and the pair geometry.
 // ==========================================
 #pragma pack(push, 4)
 struct PairRecord {
     double gt = 0, gx = 0, det = 0, dex = 0;
     std::int32_t lens = 0;
+    // Single precision adds four bytes per projected pair. Its relative
+    // rounding error is below 6e-8, well below response-calibration precision;
+    // det/dex and all response sums remain double/long double.
+    float beta = 0;
 };
 #pragma pack(pop)
-static_assert(sizeof(PairRecord) == 36, "A projected pair stores four doubles and a lens index");
+static_assert(sizeof(PairRecord) == 40, "A projected pair stores PDF inputs, lens, and geometry");
 
 inline PairRecord project_pair(const SourceMoments &s, double phi, double beta, std::int32_t lens) {
     const double c2 = std::cos(2 * phi), s2 = std::sin(2 * phi);
@@ -21,7 +25,7 @@ inline PairRecord project_pair(const SourceMoments &s, double phi, double beta, 
     const double gt = -(s.g1 * c2 + s.g2 * s2);
     const double gx = s.g1 * s2 - s.g2 * c2;
     const double ut = -(s.h1 * c4 + s.h2 * s4);
-    return {gt, gx, beta * (s.de + ut), beta * (s.de - ut), lens};
+    return {gt, gx, beta * (s.de + ut), beta * (s.de - ut), lens, static_cast<float>(beta)};
 }
 
 constexpr std::size_t lenses_per_word = std::numeric_limits<std::uint64_t>::digits;

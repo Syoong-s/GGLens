@@ -4,6 +4,7 @@
 
 #include "esd_fit_backend.hpp"
 #include "esd_nfw_source.inc"
+#include "esd_reduced_shear_source.inc"
 #include "esd_two_halo_source.inc"
 #include "esd_plot_source.inc"
 #include "esd_archive_source.inc"
@@ -117,6 +118,7 @@ FitBackend::FitBackend(const Config &cfg) : runtime_(std::make_unique<Runtime>()
     load_module("esd_profiles", esd_profiles_source);
     if (cfg.stage != Stage::pull) {
         load_module("esd_two_halo", esd_two_halo_source);
+        load_module("esd_reduced_shear", esd_reduced_shear_source);
         runtime_->module = load_module("esd_fit", esd_fit_source);
     }
 }
@@ -144,9 +146,13 @@ void FitBackend::setup(const FitInput &input, const std::vector<double> &corr) {
     const auto measured = as_list(input.measured);
     const auto covariance = as_list(input.covariance);
     const auto data = packed(corr);
-    runtime_->problem = checked(PyObject_CallMethod(runtime_->module.get(), "FitProblem", "OOOddO",
+    const auto response = as_list(input.reduced_shear_response);
+    const auto response_noise = as_list(input.reduced_shear_noise);
+    runtime_->problem = checked(PyObject_CallMethod(runtime_->module.get(), "FitProblem", "OOOddOOOidd",
                                radius.get(), measured.get(), covariance.get(),
-                               input.metadata.sample.stellar_mass, input.metadata.cosmology.omega_m, data.get()));
+                               input.metadata.sample.stellar_mass, input.metadata.cosmology.omega_m, data.get(),
+                               response.get(), response_noise.get(), input.reduced_shear_order,
+                               input.reduced_shear_max_kappa, input.reduced_shear_max_tail));
 }
 
 // ==========================================

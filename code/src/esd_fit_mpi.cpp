@@ -23,6 +23,17 @@ void broadcast_input(FitInput &input, int rank, MPI_Comm comm) {
     MPI_Bcast(input.radius.data(), count, MPI_DOUBLE, 0, comm);
     MPI_Bcast(input.measured.data(), count, MPI_DOUBLE, 0, comm);
     MPI_Bcast(input.covariance.data(), count * count, MPI_DOUBLE, 0, comm);
+    MPI_Bcast(&input.reduced_shear_order, 1, MPI_INT, 0, comm);
+    MPI_Bcast(&input.reduced_shear_max_kappa, 1, MPI_DOUBLE, 0, comm);
+    MPI_Bcast(&input.reduced_shear_max_tail, 1, MPI_DOUBLE, 0, comm);
+    if (input.reduced_shear_order) {
+        if (rank) {
+            input.reduced_shear_response.resize(3*count);
+            input.reduced_shear_noise.resize(3*count);
+        }
+        MPI_Bcast(input.reduced_shear_response.data(), 3*count, MPI_DOUBLE, 0, comm);
+        MPI_Bcast(input.reduced_shear_noise.data(), 3*count, MPI_DOUBLE, 0, comm);
+    }
 }
 
 // ==========================================

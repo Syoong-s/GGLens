@@ -84,11 +84,11 @@ def measurement_path(directory, name="sample"):
     return directory / "measurement" / f"{name}_measurement.bin"
 
 
-def load_measurement(path):
+def load_measurement(path, with_response=False):
     data = path.read_bytes()
     header = struct.Struct("<8s4I8d3q3I5d")
     (magic, version, center, n, regions, z, stellar_mass, *fields) = header.unpack_from(data)
-    assert (magic, version, center) == (b"FQESDMEA", 2, 0)
+    assert (magic, version, center) == (b"FQESDMEA", 3, 0)
     weight, = struct.unpack_from("<I", data, header.size)
     assert weight in (0, 1)
     groups = np.frombuffer(data, dtype="<u4", count=regions, offset=header.size + 4)
@@ -101,11 +101,32 @@ def load_measurement(path):
     offset += rows.nbytes + replicas.nbytes
     record = np.dtype([("removed", "<i8", regions), ("status", "u1", (2, regions+1))])
     stats = np.frombuffer(data, dtype=record, count=n, offset=offset)
-    assert len(data) == offset + stats.nbytes + 8
+    offset += stats.nbytes
+    response = []
+    response_header = struct.Struct("<BBq8dI")
+    names = ("beta1", "beta2", "beta_min", "beta_max", "information", "noise_information",
+             "bandwidth_change", "response_change")
+    for _ in range(n):
+        status, constant, pilot_count, *values, bandwidth_count = response_header.unpack_from(data, offset)
+        offset += response_header.size
+        bandwidths = np.frombuffer(data, dtype="<f8", count=bandwidth_count, offset=offset)
+        offset += bandwidths.nbytes
+        coefficients = np.frombuffer(data, dtype="<f8", count=2*regions, offset=offset).reshape(2, regions)
+        offset += coefficients.nbytes
+        assert 0 <= status <= 7 and constant in (0, 1) and pilot_count >= 0
+        if status == 0:
+            assert np.isfinite(values[:4]).all() and 0 < values[2] <= values[3]
+            if constant:
+                assert values[0] == values[2] == values[3]
+                assert values[1] == values[0]**2
+        response.append(dict(status=status, constant_beta=bool(constant), pilot_count=pilot_count,
+                             bandwidths=bandwidths, replicas=coefficients, **dict(zip(names, values))))
+    assert len(data) == offset + 8
     np.testing.assert_array_equal(stats["removed"].sum(axis=1), rows["count"])
     replicas = replicas.reshape(2, n, regions)
     np.testing.assert_array_equal(stats["status"][:, :, 1:] == 0, np.isfinite(replicas.transpose(1, 0, 2)))
-    return groups, z, stellar_mass, fields, edges, rows, replicas, stats["removed"]
+    result = groups, z, stellar_mass, fields, edges, rows, replicas, stats["removed"]
+    return (*result, response) if with_response else result
 
 
 def repeat_lenses(inputs, prefix, copies, ra_step=0.0):
@@ -288,11 +309,17 @@ def check_fd_points(root, run):
     for name, gain2 in (("fd-valid", 0.9), ("fd-rejected", -0.9)):
         (inputs / "fd.list").write_text(f"{name}.dat\n")
         rng = np.random.default_rng(3817)
+        placement_rng = np.random.default_rng(19381)
         with (inputs / f"{name}.dat").open("w") as stream:
             stream.write("# ra dec zp g1 g2 de h1 h2 gf1 gf2\n")
             for bin_index, (field, count) in enumerate(zip(centers, counts)):
                 noise = rng.normal(0, 0.025, (count // 2, 2))
-                for row, (noise1, noise2) in enumerate(np.concatenate((noise, -noise))):
+                # Preserve each FD bin's exact noise multiset, but avoid assigning
+                # every opposite-noise pair to the same two radial/lens subsets.
+                # That artificial pairing can make the ESD covariance singular.
+                paired_noise = np.concatenate((noise, -noise))
+                paired_noise = paired_noise[placement_rng.permutation(count)]
+                for row, (noise1, noise2) in enumerate(paired_noise):
                     radial_bin = radial_bins[(row // len(lens_ras)) % len(radial_bins)]
                     radius = 0.2 * 2**(radial_bin + 0.5)
                     offset = 0.91 + 0.015 * bin_index + 1e-5 * row

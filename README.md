@@ -4,6 +4,8 @@ FQ GGLens measures the excess surface density (ESD) of galaxy groups from config
 
 Run measurement, fitting, and export together or as independent stages. Measurement and fitting save binary snapshots. The `pull` stage reads those snapshots and produces the ESD figure, ESD data table, and five-parameter posterior figure.
 
+The default fit includes a reduced-shear convergence expansion using saved local PDF-SYM responses and precomputed centered/off-center density moments. Corrected fits require a new measurement snapshot. Use `[fit] reduced-shear-order = 0` explicitly for historical uncorrected fits. See [the method, domain priors and limitations](dev/REDUCED_SHEAR.md).
+
 | Guide | What it covers |
 | --- | --- |
 | [Quick start](doc/QUICKSTART.md) | Build, configure, and launch a first run |

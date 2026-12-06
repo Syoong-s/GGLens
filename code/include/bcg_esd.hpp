@@ -2,6 +2,7 @@
 #include "bcg_catalog.hpp"
 #include "esd_defaults.hpp"
 #include "bcg_jackknife.hpp"
+#include "bcg_reduced_shear.hpp"
 
 namespace bcg_esd {
 enum class JackknifeWeight : std::uint32_t { pair, equal };
@@ -37,12 +38,16 @@ struct Config {
     std::optional<JackknifeWeight> jackknife_weight;
     int memory_mib = defaults::memory_mib;
     bool fd_corrected = defaults::fd_corrected, self_calibrate = defaults::self_calibrate;
+    bool reduced_shear_response = true;
     int selfcal_fd_bins = defaults::selfcal_fd_bins, selfcal_pdf_bins = defaults::selfcal_pdf_bins;
     int selfcal_min_count = defaults::selfcal_min_count;
     double selfcal_search_width = defaults::selfcal_search_width;
     int fit_walkers = defaults::fit_walkers, fit_steps = defaults::fit_steps, fit_burn = defaults::fit_burn;
     int fit_ensembles = defaults::fit_ensembles, fit_seed = defaults::fit_seed;
     int fit_profile_draws = defaults::fit_profile_draws;
+    int reduced_shear_order = 2; // 0: historical shear model; 1/2: convergence expansion.
+    double reduced_shear_max_kappa = 0.2; // Explicit centered-reference weak-domain prior.
+    double reduced_shear_max_tail = 0.001; // Offset-prior probability bound for kappa > 0.5.
     std::string fit_python_path = defaults::fit_python_path;
     std::string fit_input_path, measurement_output, fit_archive;
     std::string fd_points_output;
@@ -87,6 +92,7 @@ struct Result {
     std::vector<double> tangential_replicas, cross_replicas;
     std::vector<std::int64_t> removed_pairs;
     std::array<std::vector<bcg::PdfStatus>, 2> pdf_status; // Full fit, then each sky deletion.
+    bcg::ReducedShearResponse reduced_shear;
 };
 struct Covariance {
     std::vector<double> matrix; // Row-major in radial-bin order.
@@ -101,6 +107,12 @@ struct FitInput {
     } metadata;
     std::vector<int> bins; // Zero-based indices in the full measurement.
     std::vector<double> radius, measured, covariance; // Covariance in fitted-bin order.
+    int reduced_shear_order = 0;
+    double reduced_shear_max_kappa = 0.2;
+    double reduced_shear_max_tail = 0.001;
+    std::vector<double> reduced_shear_response; // Per fitted bin: L1, L2, beta_max.
+    // Per fitted bin: Var(L1), Cov(L1,L2), Var(L2), conditional on full-fit edges/bandwidth.
+    std::vector<double> reduced_shear_noise;
     std::uint64_t measurement_id = 0;
     std::string measurement_path;
     JackknifeWeight weight = JackknifeWeight::pair;
@@ -143,6 +155,8 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
 Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
                    const Config &cfg, MPI_Comm comm);
 Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight, bool diagonal_only = false);
+std::vector<double> jackknife_contributions(double full, const std::vector<double> &replicas,
+    const Result &bin, JackknifeWeight weight);
 FitInput load_fit_input(const Config &cfg);
 PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
                           JackknifeWeight weight);

@@ -76,6 +76,12 @@ class TwoHalo:
         integrand = rho * radius[:, None] * np.cosh(u) * np.exp(-2*u)
         self.tail = cumulative_simpson(integrand[:, ::-1], x=-u[:, ::-1],
                                        axis=1, initial=0)[:, ::-1]
+        # The reduced-shear denominator needs local excess surface density.
+        # Project the same correlated overdensity and exclusion sphere. The
+        # homogeneous FLRW background is not an additional mass sheet here.
+        surface_integrand = rho * radius[:, None] * np.cosh(u)
+        self.surface_tail = cumulative_simpson(surface_integrand[:, ::-1], x=-u[:, ::-1],
+                                               axis=1, initial=0)[:, ::-1]
         self.primitive = PchipInterpolator(r, cumulative_simpson(biased*r*r, x=r, initial=0))
         self.inside = self.primitive(np.clip(radius, r[0], r[-1]))
 
@@ -93,3 +99,19 @@ class TwoHalo:
         tail = (1-fraction)*self.tail[radial, lo] + fraction*self.tail[radial, lo+1]
         inside = np.where(r > cutoff, 4*(self.inside - self.primitive(cutoff))/(r*r), 0)
         return self.scale * (inside - 2*tail)
+
+    def surface(self, cutoff):
+        """Return local Sigma_2h before the caller's halo-bias multiplier.
+
+        Sigma=2*rho_mean*integral q(sqrt(R^2+z^2)) dz outside the exclusion
+        sphere, in the same comoving h M_sun/pc^2 units as evaluate().
+        """
+        r = self.radius
+        u_min = np.arccosh(np.maximum(1, cutoff/r))
+        location = np.clip(u_min/self.u_max*(self.points-1), 0, self.points-1)
+        lo = np.minimum(location.astype(int), self.points-2)
+        fraction = location-lo
+        radial = np.arange(r.size)
+        tail = ((1-fraction)*self.surface_tail[radial, lo]
+                +fraction*self.surface_tail[radial, lo+1])
+        return 2*self.scale*tail

@@ -1,6 +1,7 @@
 #include "bcg_esd.hpp"
 #include "selfcalibration.hpp"
 #include <iostream>
+#include <numeric>
 
 namespace bcg_esd {
 namespace {
@@ -152,7 +153,39 @@ FitInput load_fit_input(const Config &cfg) {
     auto measurement = read_measurement(source);
     const auto weight = cfg.jackknife_weight.value_or(measurement.weight);
     std::cout << "Jackknife covariance weighting: " << weight_name(weight) << std::endl;
-    return from_measurement(measurement, source, weight, false);
+    auto input = from_measurement(measurement, source, weight, false);
+    input.reduced_shear_order = cfg.reduced_shear_order;
+    input.reduced_shear_max_kappa = cfg.reduced_shear_max_kappa;
+    input.reduced_shear_max_tail = cfg.reduced_shear_max_tail;
+    if (input.reduced_shear_order) {
+        for (int i : input.bins) {
+            const auto &bin = measurement.bins[i];
+            const auto &r = bin.reduced_shear;
+            if (r.status != bcg::ReducedShearStatus::valid)
+                throw std::runtime_error("Reduced-shear response unavailable in radial bin " + std::to_string(i+1) +
+                    " (" + bcg::reduced_shear_status_name(r.status) +
+                    "). Rerun measure with measurement.reduced-shear-response=true and inspect its diagnostics. "
+                    "For an explicit historical uncorrected fit use fit.reduced-shear-order=0.");
+            input.reduced_shear_response.insert(input.reduced_shear_response.end(), {r.beta1, r.beta2, r.beta_max});
+            const auto first = jackknife_contributions(r.beta1, r.beta1_replicas, bin, weight);
+            const auto second = jackknife_contributions(r.beta2, r.beta2_replicas, bin, weight);
+            const auto nan = std::numeric_limits<double>::quiet_NaN();
+            if (first.empty() || second.empty()) {
+                input.reduced_shear_noise.insert(input.reduced_shear_noise.end(), {nan, nan, nan});
+            } else {
+                input.reduced_shear_noise.insert(input.reduced_shear_noise.end(), {
+                    std::inner_product(first.begin(), first.end(), first.begin(), 0.0),
+                    std::inner_product(first.begin(), first.end(), second.begin(), 0.0),
+                    std::inner_product(second.begin(), second.end(), second.begin(), 0.0)});
+            }
+        }
+        std::cout << "Reduced shear: convergence order " << input.reduced_shear_order
+                  << ", centered-reference |kappa| < " << input.reduced_shear_max_kappa
+                  << ", high-kappa offset tail bound < " << input.reduced_shear_max_tail << std::endl;
+    } else {
+        std::cout << "Reduced shear: OFF (historical uncorrected model)" << std::endl;
+    }
+    return input;
 }
 
 PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
@@ -184,6 +217,9 @@ void validate_fit_input(const FitInput &input, bool diagonal_only) {
         input.radius.size() != n || input.measured.size() != n || input.covariance.size() != n * n)
         throw std::runtime_error("Invalid dimensions in ESD fit input");
     validate_bins(input.bins, radial_bins);
+    if (input.reduced_shear_order && (input.reduced_shear_response.size() != 3*n ||
+            input.reduced_shear_noise.size() != 3*n))
+        throw std::runtime_error("Invalid reduced-shear fit input dimensions");
     for (std::size_t i = 0; i < n; ++i) {
         if (!(input.radius[i] > 0 && std::isfinite(input.radius[i]) && std::isfinite(input.measured[i])))
             throw std::runtime_error("Invalid fitted radius or ESD in measurement");

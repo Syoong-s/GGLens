@@ -4,11 +4,11 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 
 | File | Contents |
 | --- | --- |
-| `measurement/ESD_results_measurement.bin` | All measured bins, both sets of jackknife replicas and fit statuses, deleted pair counts by radius and sky region, default covariance weighting, lens-stack and calibration statistics, and cosmology |
+| `measurement/ESD_results_measurement.bin` | All measured bins, both sets of jackknife replicas and fit statuses, deleted pair counts, covariance weighting, lens and calibration statistics, cosmology, plus reduced-shear response coefficients, conditional replicas and diagnostics |
 | `measurement/ESD_results_fd_points.dat` | FD test points for both Cartesian components when self-calibration is enabled |
 | `fit/ESD_results/ESD_results_chain.bin` | All retained five-parameter samples and log probabilities in their original ensemble, step, and walker order, plus sampling diagnostics and the measurement reference |
 | `fit/ESD_results/ESD_results_profile_draws.bin` | Joint ESD curve predictions at the selected chain positions and at the global best fit |
-| `ESD_results_fit.png` | Tangential ESD used in the fit, best-fit stellar, centered one-halo, off-center one-halo, two-halo and total curves, and the total's 68% and 95% posterior bands |
+| `ESD_results_fit.png` | PDF-SYM ESD used in the fit, best-fit stellar, centered one-halo, off-center one-halo, two-halo, reduced-shear correction (when enabled) and total curves, plus the corrected total's 68% and 95% posterior bands |
 | `ESD_results.dat` | All measured radial bins and measurement statistics |
 | `ESD_results_posterior.png` | Five marginal posteriors with the 16th, 50th and 84th percentiles, and pairwise joint distributions |
 | `ESD_results_fd.png` | FD test for both Cartesian components when the saved measurement used self-calibration and its point table is available |
@@ -50,4 +50,6 @@ An unavailable value appears as `nan`. The table retains bins without complete j
 
 ## Refitting a measurement
 
-Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackknife-weight = equal` and `jackknife-weight = pair`. Choose a separate output directory for each fit. The current measurement format is version 2 and the chain and curve archives use version 3. Each fit records its measurement and weighting so that `pull` reproduces the corresponding error bars.
+Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackknife-weight = equal` and `jackknife-weight = pair`, or `reduced-shear-order = 0`, `1`, and `2`. Choose a separate output directory for each fit. The current measurement format is version 3 and the chain and curve archives use version 4. Each fit records its measurement, weighting, reduced-shear order, domain limits and diagnostics, so that `pull` reproduces the fitted total and error bars using the saved choices. Current INI fit settings do not reinterpret a saved fit.
+
+Legacy version 2 measurements are usable with an explicit uncorrected fit. Legacy version 3 fit archives remain readable by `pull` as historical uncorrected results. A corrected fit needs a new measurement with valid saved response coefficients. The eight data columns are unchanged: `ESD_meas` remains the measured PDF-SYM proxy, while correction is applied to the model. Response coefficients and the saved fit mode appear in comment lines.

@@ -2,7 +2,7 @@
 
 ## Model definition
 
-The fit uses the BCG, LWC, and NWC conventions of Katsianis et al. The total predicted ESD is $\Delta\Sigma_\star+\Delta\Sigma_{\rm 1h}+\Delta\Sigma_{\rm 2h}$. The lens sample is fixed by the catalog redshift and mass cuts. The model mass is a fit parameter. [Katsianis et al., Section III and Appendix A](https://arxiv.org/abs/2207.12771)
+The fit uses the BCG, LWC, and NWC conventions of Katsianis et al. Its baseline ESD is $\Delta\Sigma_\star+\Delta\Sigma_{\rm 1h}+\Delta\Sigma_{\rm 2h}$. By default, the predicted observable also includes the local PDF-SYM reduced-shear correction through the quadratic convergence term. The lens sample is fixed by the catalog redshift and mass cuts. The model mass is a fit parameter. [Katsianis et al., Section III and Appendix A](https://arxiv.org/abs/2207.12771) · [Reduced shear](REDUCED_SHEAR.md)
 
 The fitting code works in comoving `Mpc/h` and `h Msun/pc²`. The mean matter density in these coordinate and mass units is $\bar\rho_{m,0}=2.77536627\times10^{11}\Omega_m$. The point-mass term for BCG uses the linear mean stellar mass of participating BCGs. The stack converts the input masses from `Msun` to numeric `Msun/h` by multiplying by `h`. Evaluate $\Delta\Sigma_\star=M_\star/(10^{12}\pi R^2)$. LWC and NWC pass zero for $M_\star$.
 
@@ -34,6 +34,8 @@ The first integral contributes only for $R>r_{180m}$. The code uses PCHIP for th
 
 ## Likelihood and chain
 
+With reduced shear enabled, the flat parameter ranges below are also restricted by the explicitly configured weak-model domain: centered-reference absolute convergence and the geometric high-convergence offset-tail bound. Walkers initialize inside this domain. The saved diagnostics report whether a posterior subsample approaches its boundary; these limits are priors, not clipping of a critical denominator. [Domain definition and limitations](REDUCED_SHEAR.md)
+
 The likelihood is Gaussian with the complete covariance submatrix. `FitProblem` takes its Cholesky factor $L$ and scores a proposal using $-\lVert L^{-1}(x-m)\rVert^2/2$. The five sampling coordinates have the following open, flat prior ranges.
 
 | Parameter | Range |
@@ -48,11 +50,13 @@ The likelihood is Gaussian with the complete covariance submatrix. `FitProblem` 
 
 ## Output data and rendering
 
+Current measurement version 3 appends local PDF-SYM reduced-shear coefficients and their diagnostics and conditional jackknife replicas to the version 2 payload described below. The reader accepts both versions; corrected fits require valid version 3 responses. [Response record](REDUCED_SHEAR.md)
+
 The little-endian measurement snapshot keeps the shared edges, per-bin pair counts and ESD, and each delete-one replica of both components. Reading it reconstructs the same covariance and fitted bins with the measurement code. The stack stores group counts per region, from which it recovers the total and range. Version 2 stores the deleted pair counts, default weighting, and per-component solver status for the full sample and each deletion. It records whether input FD was restored and uses celestial coordinates with component FD calibration followed by FD subtraction. The snapshot checksum identifies the measurement used by the fit. [Measurement format](../code/src/esd_snapshot.cpp)
 
-The version 3 chain archive keeps the retained dimensions, seed, burn-in, per-ensemble diagnostics, and the jackknife weighting used for that fit. The referenced measurement supplies the cosmology. For each walker it stores a state only when one of its five parameter values or its log probability changes bitwise. A bitmap marks the original step of each stored state. The step distances give the weights for marginal and joint histograms and recover every step of the original chain. The plotting code computes the parameter percentiles using those weights. [Fit archives](../code/script/esd_archive.py)
+The version 4 chain archive keeps the retained dimensions, seed, burn-in, per-ensemble diagnostics, jackknife weighting, and reduced-shear mode, domain and diagnostics. A length-prefixed JSON record follows the numeric chain blocks. The referenced measurement supplies the cosmology. For each walker it stores a state only when one of its five parameter values or its log probability changes bitwise. A bitmap marks the original step of each stored state. The step distances give the weights for marginal and joint histograms and recover every step of the original chain. The plotting code computes the parameter percentiles using those weights. Version 3 fit archives remain readable with reduced shear off. [Fit archives](../code/script/esd_archive.py)
 
-The profile grid is the union of the fitted effective radii and 180 logarithmically spaced plot points. The archive stores the extra radii and the selected original chain indices. Up to `profile-draws` positions are selected without replacement with a separate seed sequence. Each distinct parameter draw gets one pair of one-halo and two-halo curves, including the best draw. For a given radius, reconstruct the stellar term from the saved mean stellar mass and sum the three components before taking percentiles over the original selected positions. [Curve export](../code/script/esd_profiles.py)
+The profile grid is the union of the fitted effective radii and 180 logarithmically spaced plot points. The archive stores the extra radii and the selected original chain indices. Up to `profile-draws` positions are selected without replacement with a separate seed sequence. Each distinct parameter draw gets one-halo and two-halo curves plus a reduced-shear correction curve when enabled, including the best draw. Reconstruct the stellar term from the saved mean stellar mass and add the correction to the three physical components before taking percentiles over the original selected positions. Observed-bin response coefficients are used exactly at data points and interpolated in log radius only for the smooth display. [Curve export](../code/script/esd_profiles.py)
 
 For the best-fit figure, evaluate the centered one-halo profile with the best-fit mass, concentration, and centered fraction. Subtract that weighted term from the archived one-halo curve to recover the weighted off-center term. [One-halo decomposition](../code/script/esd_profiles.py)
 

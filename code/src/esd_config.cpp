@@ -138,6 +138,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.n-r-bins", &c.n_r_bins},
         {"measurement.n-jack", &c.n_jack},
         {"measurement.pdf-bins", &c.pdf_bins},
+        {"measurement.reduced-shear-response", &c.reduced_shear_response},
         {"measurement.pdf-search-width", &c.pdf_search_width},
         {"measurement.jackknife-weight", &c.jackknife_weight},
         {"group_columns.id", &group.id},
@@ -202,6 +203,9 @@ void apply_ini(Config &c, const std::string &text) {
         {"fit.ensembles", &c.fit_ensembles},
         {"fit.seed", &c.fit_seed},
         {"fit.profile-draws", &c.fit_profile_draws},
+        {"fit.reduced-shear-order", &c.reduced_shear_order},
+        {"fit.reduced-shear-max-kappa", &c.reduced_shear_max_kappa},
+        {"fit.reduced-shear-max-tail", &c.reduced_shear_max_tail},
         {"fit.python-path", &c.fit_python_path},
         {"plots.esd-plot", &c.fit_plot},
         {"plots.title", &c.plot_title},
@@ -327,6 +331,11 @@ void validate_measurement_config(Config &c) {
 }
 
 void validate_fit_config(const Config &c) {
+    if (c.reduced_shear_order < 0 || c.reduced_shear_order > 2 ||
+        !(c.reduced_shear_max_kappa > 0 && c.reduced_shear_max_kappa <= 0.3) ||
+        !(c.reduced_shear_max_tail > 0 && c.reduced_shear_max_tail <= 0.01))
+        throw std::runtime_error("Use reduced-shear-order=0, 1 or 2, 0 < reduced-shear-max-kappa <= 0.3 "
+                                 "and 0 < reduced-shear-max-tail <= 0.01 in [fit]");
     if (c.fit_walkers < 10 || c.fit_walkers % 2 || c.fit_steps <= c.fit_burn ||
         c.fit_burn < 0 || c.fit_ensembles < 1 || c.fit_seed < 0)
         throw std::runtime_error("Invalid MCMC settings: use >=10 even walkers and steps > burn-in");

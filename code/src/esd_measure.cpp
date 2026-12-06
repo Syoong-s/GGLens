@@ -3,6 +3,19 @@
 #include <iostream>
 
 namespace bcg_esd {
+namespace {
+std::uint64_t response_work_bytes(int boundaries, int regions, int ranks) {
+    const auto bins = static_cast<std::uint64_t>(boundaries)+1;
+    const auto slots = static_cast<std::uint64_t>(regions)+1;
+    if (bins > static_cast<std::uint64_t>(std::numeric_limits<int>::max())/13/slots)
+        throw std::runtime_error("Reduced-shear response dimensions exceed MPI count limits");
+    // Four bounded pilot arrays (indices/local/global/distances), response
+    // moments, retained PDF edges, small per-bin/per-region arrays and MPI
+    // layouts. Trial histograms have been destroyed before response starts.
+    return 4ULL*65536*sizeof(double) + bins*slots*(13*sizeof(long double)+2*sizeof(double))
+           + 128*bins + 64*slots + 16ULL*static_cast<std::uint64_t>(ranks) + 8192;
+}
+} // namespace
 // ==========================================
 // Function: measure_bin
 // Method: Measure full and delete-one tangential and cross PDF_SYM estimates in one radial bin.
@@ -31,12 +44,19 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
     const auto budget = cfg.memory_bytes();
     const auto histogram_bytes = 2 * (static_cast<std::uint64_t>(regions) + 1) *
         bcg::pdf_histogram_bytes_per_slot(cfg.pdf_bins);
-    if (histogram_bytes > budget / 2)
-        throw std::runtime_error("Jackknife histograms exceed run.memory-mb budget");
-    const auto cache_bytes = budget / 2 - static_cast<std::size_t>(histogram_bytes);
+    int ranks = 0;
+    MPI_Comm_size(comm,&ranks);
+    const auto response_bytes = cfg.reduced_shear_response ? response_work_bytes(cfg.pdf_bins,regions,ranks) : 0;
+    const auto working_bytes = std::max(histogram_bytes,response_bytes);
+    if (working_bytes > budget / 2)
+        throw std::runtime_error("PDF/response work arrays exceed run.memory-mb budget");
+    const auto cache_bytes = budget / 2 - static_cast<std::size_t>(working_bytes);
     pairs.prepare_scan(pairs.indexed() ? std::min(cache_bytes, budget / 8) : cache_bytes);
     auto pdf = bcg::prepare_replica_pdf(pairs, stack.labels, regions, cfg.pdf_bins, comm);
     const auto estimates = bcg::fit_replica_pdf(pairs, stack.labels, pdf, cfg.pdf_search_width, comm);
+    if (cfg.reduced_shear_response)
+        out.reduced_shear = bcg::measure_reduced_shear_response(pairs,stack.labels,pdf.edges[0][0],
+                                                              estimates[0][0],regions,comm);
     out.removed_pairs = std::move(pdf.removed);
     out.measured = estimates[0][0].value;
     out.cross = estimates[1][0].value;
@@ -57,6 +77,18 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
     if (!rank) {
         const auto limits = std::minmax_element(out.removed_pairs.begin(), out.removed_pairs.end());
         std::cout << "  Pairs removed per region: " << *limits.first << " to " << *limits.second << std::endl;
+        if (cfg.reduced_shear_response) {
+            const auto &r = out.reduced_shear;
+            std::cout << "  Reduced-shear response: "
+                      << bcg::reduced_shear_status_name(r.status)
+                      << (r.constant_beta ? " (constant geometry)" : "")
+                      << ", L1=" << r.beta1 << ", L2=" << r.beta2 << ", beta_max=" << r.beta_max;
+            if (!r.constant_beta)
+                std::cout << ", pilot=" << r.pilot_count << ", H=" << r.information
+                          << ", V=" << r.noise_information << ", dH=" << r.bandwidth_change
+                          << ", dL=" << r.response_change;
+            std::cout << std::endl;
+        }
     }
     return out;
 }

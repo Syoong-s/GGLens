@@ -110,17 +110,20 @@ def render_fit(radius, measured, covariance, profiles, chi2, dof, path, title):
            title=title)
     ax.fill_between(r, p025, p975, color="#c9ddf1", label="95% posterior")
     ax.fill_between(r, p16, p84, color="#83b0dc", label="68% posterior")
-    ax.plot(r, best, color="#123b65", linewidth=2, label="Total best fit")
+    corrected = profiles.best.shape[1] == 6
+    ax.plot(r, best, color="#123b65", linewidth=2,
+            label="Reduced-shear best fit" if corrected else "Total best fit")
     component_styles = (
         ("Stellar", "#b6542b", ":"),
         ("Centered one-halo", "#247a69", "--"),
         ("Off-center one-halo", "#b14f61", (0, (5, 2, 1, 2, 1, 2))),
         ("Two-halo", "#80478a", "-."),
+        ("Reduced-shear correction", "#8a7421", (0, (2, 2))),
     )
     for values, (label, color, linestyle) in zip(profiles.best.T[:-1], component_styles):
         ax.plot(r, values, label=label, color=color, linestyle=linestyle, linewidth=1.4)
     ax.errorbar(radius, measured, yerr=np.sqrt(np.diag(covariance)),
-                color="#252525", fmt="o", ms=4, capsize=2, zorder=3, label="Tangential ESD")
+                color="#252525", fmt="o", ms=4, capsize=2, zorder=3, label="PDF-SYM ESD")
     ax.text(0.08, 0.06, rf"$\chi^2/\nu={chi2:.2f}/{dof}$", transform=ax.transAxes)
     ax.legend(frameon=False, ncol=2, fontsize=9)
     save_figure(fig, path, 220)
@@ -234,7 +237,11 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
             path.parent.mkdir(parents=True, exist_ok=True)
             directory = cleanup.enter_context(TemporaryDirectory(dir=path.parent, prefix=f".{path.name}."))
             staged[name] = Path(directory) / path.name
-        staged["table"].write_bytes(table)
+        rs = chain.metadata["reduced_shear"]
+        annotation = (f"# fit_reduced_shear_order={rs['order']} "
+                      f"max_kappa={rs.get('max_kappa', 'none')} "
+                      f"max_tail={rs.get('max_tail', 'none')}\n")
+        staged["table"].write_bytes(table+annotation.encode("utf-8"))
         render_fit(radii, measured, covariance, profiles, chi2, dof, staged["esd"], title)
         render_posterior(chain.states[:5], chain.weights, staged["posterior"])
         if "fd" in staged:

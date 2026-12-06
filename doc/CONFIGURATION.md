@@ -29,6 +29,7 @@ The release archive includes an annotated template with every supported INI key.
 | `dz-err-k` | `0` | Add this factor times the source photo-z error to `dz-min`. Set `0` or `-9999.0` to use `dz-min` alone. |
 | `n-jack` | `400` | Target number of sky regions for measurement uncertainties. Use at least `2` for measurement only or `7` for `all`. The fit needs more usable regions than fitted radial bins. |
 | `pdf-bins` | `4` | Number of internal magnitude boundaries. Four boundaries give five absolute-residual bins. |
+| `reduced-shear-response` | `true` | Measure and save the local PDF-SYM response to pair geometry. Adds one pair scan for constant geometry, two otherwise. Required for corrected fits; it does not change the ESD or its jackknife replicas. |
 | `pdf-search-width` | `256` | Legacy positive value retained for INI compatibility. Each component and deletion now derives \(s_{\rm mean}=\sum G/\sum D\), \(w_{\rm seed}=\sqrt{\sum(G-s_{\rm mean}D)^2/\sum D^2}\), and starts at \(s_{\rm mean}\pm10w_{\rm seed}\). This key no longer controls the interval. |
 | `jackknife-weight` | `pair` | Use per-radius deleted pair fractions or choose `equal` for the ordinary delete-one covariance. A fit can override the measurement default. Pull uses the mode recorded by the fit. |
 
@@ -135,8 +136,13 @@ Enter nonnegative CCD IDs in a list, such as `ccd-cut = [2, 31, 53, 61]`, to exc
 | `steps`, `burn-in` | `10000`, `1000` | Steps per walker and initial steps to discard. Use fewer discard steps than total steps. |
 | `ensembles`, `seed` | `4`, `12771` | Number of independent fit runs and the nonnegative seed. |
 | `profile-draws` | `4096` | Maximum number of retained chain positions sampled to compute profile bands. The archive preserves every selected position and includes the global best curve. |
+| `reduced-shear-order` | `2` | Add the first two convergence terms to the model. Use `1` for a first-order comparison, or `0` explicitly for the historical uncorrected model and legacy measurements. No additional sampling parameter is introduced. |
+| `reduced-shear-max-kappa` | `0.2` | Explicit weak-model domain prior: absolute centered-reference convergence must be below this value in each fitted bin. Allowed `(0, 0.3]`. This reference is not an upper bound on every displaced lens. |
+| `reduced-shear-max-tail` | `0.001` | Explicit weak-model domain prior: a conservative upper bound on the geometric offset fraction with convergence at least `0.5` must be below this value. Allowed `(0, 0.01]`. This is not a PDF-SYM truncation-error bound. |
 | `python-path` | unset | Optional directory containing Python packages for fitting or plotting. |
 
-The fit reads a version 2 binary measurement snapshot. It supplies the center, lens statistics, cosmology, and jackknife samples. Set `[measurement] jackknife-weight` to `equal` or `pair` to choose the covariance for this fit. Omitting the setting uses the weight recorded by the measurement.
+The fit reads version 3 measurement snapshots with reduced-shear response coefficients and diagnostics. Version 2 snapshots remain readable, but corrected fits require a new measurement; `reduced-shear-order = 0` explicitly permits a historical fit. Missing or invalid response bins raise an error rather than silently using mean source geometry. Set `[measurement] jackknife-weight` to `equal` or `pair` to choose the covariance for this fit. Omitting the setting uses the weight recorded by the measurement.
+
+The correction uses fixed observed ESD and covariance and precomputed mixed density moments. Its validity limits are additional domain priors. Review the saved diagnostics if the posterior approaches either boundary, conditional response noise is appreciable, or signed PDF-SYM responses are strongly amplified. See [reduced-shear method and limitations](../dev/REDUCED_SHEAR.md).
 
 In `[plots]`, set `title` to override the center-based ESD figure title, or set `esd-plot` to choose a different `.png` path for `pull`. With `output-dir` set, a relative `esd-plot` starts from that directory. The default figure names follow the ESD table name. [Result files](RESULTS.md)

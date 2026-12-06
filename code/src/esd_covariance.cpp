@@ -2,7 +2,6 @@
 #include <numeric>
 
 namespace bcg_esd {
-namespace {
 std::vector<double> jackknife_contributions(double full, const std::vector<double> &replicas,
         const Result &bin, JackknifeWeight weight) {
     const auto k = replicas.size();
@@ -36,6 +35,7 @@ std::vector<double> jackknife_contributions(double full, const std::vector<doubl
     }
     return u;
 }
+namespace {
 double dot_product(const std::vector<double> &a, const std::vector<double> &b) {
     return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
 }

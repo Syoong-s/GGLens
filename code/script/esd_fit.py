@@ -6,6 +6,7 @@ from scipy.linalg import solve_triangular
 
 from esd_nfw import OffsetNfw, RHO_CRITICAL, halo_radius, nfw_esd, nfw_scales
 from esd_two_halo import TwoHalo, nonlinear_correlation
+from esd_reduced_shear import ReducedShearProfile
 from esd_archive import PARAMETERS, save_fit
 from esd_profiles import evaluate_profile_draws, stellar_profile
 
@@ -22,12 +23,14 @@ class HaloModel:
     # Function: __init__
     # Method: Size the universal NFW template for the allowed masses, radii and concentrations.
     # ==========================================
-    def __init__(self, radius, stellar_mass, omega_m, correlation):
+    def __init__(self, radius, stellar_mass, omega_m, correlation, reduced_shear=False):
         self.stellar_mass = stellar_mass
         self.mean_density = RHO_CRITICAL * omega_m
         min_x = np.min(radius) * LOWER[1]/self.halo_radius(10**UPPER[0])
         max_x = np.max(radius) * UPPER[1]/self.halo_radius(10**LOWER[0])
         self.offset = OffsetNfw(min_x, max_x, UPPER[1]*UPPER[3])
+        self.reduced_shear = (ReducedShearProfile(min_x, max_x, UPPER[1]*UPPER[3], self.offset.min_sigma)
+                              if reduced_shear else None)
         self.correlation = correlation
 
     # ==========================================
@@ -54,6 +57,33 @@ class HaloModel:
         two = bias * two_halo.evaluate(r180)
         return np.broadcast_to(stellar, one.shape), one, two
 
+    def prediction(self, theta, r, two_halo, response, order):
+        """Keep the original three mass components and add their joint reduced-shear correction."""
+        stellar, one, two = self.components(theta, r, two_halo)
+        zeros = np.zeros_like(one)
+        result = dict(stellar=stellar, one=one, two=two, correction=zeros,
+                      kappa=zeros, tail=zeros, first=zeros, second=zeros)
+        if order:
+            log_mass, c, f_cen, eta, bias = np.atleast_2d(theta).T[:, :, None]
+            mass = 10.0**log_mass
+            r180 = self.halo_radius(mass)
+            rs, normalization = nfw_scales(mass, c, r180)
+            external_sigma = bias*two_halo.surface(r180)
+            first, second, reference_sigma = self.reduced_shear.mixed_moments(
+                r/rs, eta*c, normalization, f_cen, one, external_sigma, stellar+two)
+            correction = response[:, 0]*first
+            if order == 2:
+                correction = correction + response[:, 1]*second
+            # Pair geometry is stored as float32; round its maximum upward for domain bounds.
+            domain_beta = np.nextafter(response[:, 2].astype(np.float32), np.float32(np.inf)).astype(float)
+            result.update(correction=correction, first=first, second=second,
+                          kappa=domain_beta*reference_sigma,
+                          tail=self.reduced_shear.tail_probability_bound(
+                              r/rs, eta*c, normalization, f_cen, external_sigma, domain_beta,
+                              reference_sigma=reference_sigma))
+        result["total"] = (stellar+one)+two+result["correction"]
+        return result
+
 
 # ==========================================
 # Class: FitProblem
@@ -64,7 +94,8 @@ class FitProblem:
     # Function: __init__
     # Method: Factor the full covariance once, and precompute the observed-radius model.
     # ==========================================
-    def __init__(self, radius, measured, cov, stellar_mass, omega_m, corr_bytes):
+    def __init__(self, radius, measured, cov, stellar_mass, omega_m, corr_bytes,
+                 response=None, response_noise=None, reduced_shear_order=0, max_kappa=0.2, max_tail=0.001):
         self.r = np.asarray(radius)
         self.y = np.asarray(measured)
         self.cov = np.asarray(cov).reshape((self.r.size, self.r.size))
@@ -74,8 +105,31 @@ class FitProblem:
             raise ValueError("The tangential jackknife covariance is not positive definite") from exc
         self.whitener = solve_triangular(cholesky, np.eye(self.r.size), lower=True)
         correlation = np.frombuffer(corr_bytes, dtype=np.float64).reshape(-1, 2)
-        self.model = HaloModel(self.r, stellar_mass, omega_m, correlation)
+        if reduced_shear_order not in (0, 1, 2) or not 0 < max_kappa <= 0.3 or not 0 < max_tail <= 0.01:
+            raise ValueError("Invalid reduced-shear expansion order or weak-domain limits")
+        self.reduced_shear_order = reduced_shear_order
+        self.max_kappa, self.max_tail = max_kappa, max_tail
+        self.response = None
+        self.response_noise = None
+        if reduced_shear_order:
+            self.response = np.asarray(response, dtype=float).reshape((len(self.r), 3))
+            self.response_noise = np.asarray(response_noise, dtype=float).reshape((len(self.r), 3))
+            if not np.all(np.isfinite(self.response)) or np.any(self.response[:, 2] <= 0):
+                raise ValueError("Missing or invalid PDF-SYM reduced-shear response; remeasure the catalog")
+        self.model = HaloModel(self.r, stellar_mass, omega_m, correlation, bool(reduced_shear_order))
         self.two_halo = TwoHalo(self.r, correlation, self.model.mean_density)
+
+    def response_at(self, radius):
+        if not self.reduced_shear_order or np.array_equal(radius, self.r):
+            return self.response
+        # Display only: the likelihood always uses the saved observed-bin values.
+        return np.column_stack([np.interp(np.log(radius), np.log(self.r), column)
+                                for column in self.response.T])
+
+    def prediction(self, theta, radius=None, two_halo=None):
+        radius = self.r if radius is None else radius
+        two_halo = self.two_halo if two_halo is None else two_halo
+        return self.model.prediction(theta, radius, two_halo, self.response_at(radius), self.reduced_shear_order)
 
     # ==========================================
     # Function: log_probability
@@ -86,9 +140,14 @@ class FitProblem:
         in_prior = np.all((theta > LOWER) & (theta < UPPER), axis=1)
         log_p = np.full(theta.shape[0], -np.inf)
         if np.any(in_prior):
-            model = sum(self.model.components(theta[in_prior], self.r, self.two_halo))
-            residual = (self.y - model) @ self.whitener.T
-            log_p[in_prior] = -0.5*np.sum(residual*residual, axis=1)
+            prediction = self.prediction(theta[in_prior])
+            residual = (self.y - prediction["total"]) @ self.whitener.T
+            valid = np.all(np.isfinite(residual), axis=1)
+            if self.reduced_shear_order:
+                valid &= np.all(np.abs(prediction["kappa"]) < self.max_kappa, axis=1)
+                valid &= np.all(prediction["tail"] < self.max_tail, axis=1)
+            values = -0.5*np.sum(residual*residual, axis=1)
+            log_p[in_prior] = np.where(valid, values, -np.inf)
         return log_p
 
 
@@ -101,6 +160,16 @@ def sample_ensemble(problem, walkers, steps, burn, seed, ensemble):
     sampler = emcee.EnsembleSampler(walkers, len(PARAMETERS), problem.log_probability, vectorize=True)
     sampler.random_state = np.random.RandomState(rng.integers(2**32)).get_state()
     initial = rng.uniform(LOWER, UPPER, size=(walkers, len(PARAMETERS)))
+    if problem.reduced_shear_order:
+        # Draw from the explicit weak-domain prior; never initialize walkers at -inf.
+        valid = np.isfinite(problem.log_probability(initial))
+        for _ in range(1000):
+            if np.all(valid):
+                break
+            initial[~valid] = rng.uniform(LOWER, UPPER, size=(np.count_nonzero(~valid), len(PARAMETERS)))
+            valid = np.isfinite(problem.log_probability(initial))
+        if not np.all(valid):
+            raise ValueError("Cannot initialize MCMC inside the reduced-shear weak domain; inspect radii and limits")
     sampler.run_mcmc(initial, steps, progress=False)
     chain = sampler.get_chain(discard=burn)
     logp = sampler.get_log_prob(discard=burn)
@@ -117,6 +186,75 @@ def sample_ensemble(problem, walkers, steps, burn, seed, ensemble):
 # Function: finish_fit
 # Method: Capture the retained chain and joint prediction draws for a later pull.
 # ==========================================
+def reduced_shear_diagnostics(problem, posterior, best_index):
+    """Record conditional response noise and weak-domain checks without refitting the data."""
+    order = problem.reduced_shear_order
+    if not order:
+        return {"order": 0}
+    indices = np.unique(np.r_[np.linspace(0, len(posterior)-1, min(128, len(posterior)), dtype=int), best_index])
+    theta = posterior[indices]
+    prediction = problem.prediction(theta)
+    max_kappa = np.max(np.abs(prediction["kappa"]), axis=1)
+    max_tail = np.max(prediction["tail"], axis=1)
+    first = prediction["first"]
+    second = prediction["second"] if order == 2 else np.zeros_like(first)
+    variance1, covariance12, variance2 = problem.response_noise.T
+    variance = first*first*variance1+2*first*second*covariance12+second*second*variance2
+    noise_ratio = np.sqrt(np.maximum(variance, 0)/np.diag(problem.cov))
+    finite_noise = noise_ratio[np.isfinite(noise_ratio)]
+    best = posterior[best_index]
+    log_mass, c, fcen, eta, bias = best
+    mass = 10.0**log_mass
+    r180 = problem.model.halo_radius(mass)
+    rs, normalization = nfw_scales(mass, c, r180)
+    stellar, one, two = problem.model.components(best, problem.r, problem.two_halo)
+    domain_beta = np.nextafter(problem.response[:, 2].astype(np.float32), np.float32(np.inf)).astype(float)
+    physical = problem.model.reduced_shear.diagnostics(
+        problem.r/rs, eta*c, normalization, fcen, one,
+        bias*problem.two_halo.surface(r180), stellar+two, domain_beta)
+    third_scale = np.abs(physical["third_physical_moment"])*domain_beta**3
+    correction = prediction["correction"]
+    domain_fraction = np.mean((max_kappa > .9*problem.max_kappa) | (max_tail > .9*problem.max_tail))
+    warnings = []
+    if domain_fraction > .05:
+        warnings.append("Retained posterior approaches the weak-domain prior; check a larger inner-radius cut")
+    if not np.all(np.isfinite(noise_ratio)):
+        warnings.append("Some conditional response jackknife errors are unavailable")
+    if finite_noise.size and np.max(finite_noise) > .1:
+        warnings.append("Conditional response noise exceeds 10% of an ESD standard error; fixed-covariance uncertainty needs review")
+    amplification = np.maximum(np.abs(problem.response[:, 0])/problem.response[:, 2],
+                                np.abs(problem.response[:, 1])/problem.response[:, 2]**2)
+    if np.any(amplification > 2):
+        warnings.append("Signed PDF-SYM response is strongly amplified; kappa limits alone do not ensure small truncation error")
+    if np.max(third_scale/np.sqrt(np.diag(problem.cov))) > .1:
+        warnings.append("Geometry-scaled third-order indicator exceeds 10% of an ESD error; tighten the weak domain or radial cut")
+    diagnostics = {
+        "order": order, "method": "pdf-sym-local-response-kappa-expansion-v1",
+        "max_kappa": problem.max_kappa, "max_tail": problem.max_tail, "tail_threshold": 0.5,
+        "domain_prior": "centered-reference absolute kappa and conservative geometric offset-tail bound",
+        "covariance": "fixed ESD jackknife; response diagnostics conditional on full-fit PDF edges and kernel widths",
+        "profile_geometry": "observed-bin coefficients; log-radius interpolation for display only",
+        "diagnostic_draws": len(indices),
+        "max_reference_kappa": float(np.max(max_kappa)), "max_tail_bound": float(np.max(max_tail)),
+        "fraction_near_domain_boundary": float(domain_fraction),
+        "max_response_noise_over_esd_sigma": float(np.max(finite_noise)) if finite_noise.size else None,
+        "all_response_noise_available": bool(np.all(np.isfinite(noise_ratio))),
+        "max_signed_response_amplification": float(np.max(amplification)),
+        "max_correction_over_esd_sigma": float(np.max(np.abs(correction)/np.sqrt(np.diag(problem.cov)))),
+        "best_max_probability_kappa_above_half": float(np.max(physical["probability_kappa_above_half"])),
+        "best_max_probability_kappa_above_one": float(np.max(physical["probability_kappa_above_one"])),
+        "best_third_order_indicator_over_esd_sigma": float(np.max(third_scale/np.sqrt(np.diag(problem.cov)))),
+        "third_order_indicator_note": "beta_max^3 times the third physical moment; diagnostic only, not a PDF-SYM error bound",
+        "warnings": warnings,
+    }
+    print(f"Reduced shear order={order}: max |kappa_ref|={diagnostics['max_reference_kappa']:.4g}, "
+          f"max tail bound={diagnostics['max_tail_bound']:.4g}, "
+          f"response-noise / ESD-error={diagnostics['max_response_noise_over_esd_sigma']}", flush=True)
+    for warning in warnings:
+        print(f"Reduced-shear diagnostic: {warning}", flush=True)
+    return diagnostics
+
+
 def finish_fit(problem, chain_bytes, stats_bytes, shape, archive, context):
     ensembles, steps, walkers = shape
     chain = np.frombuffer(chain_bytes, dtype=np.float64).reshape((ensembles, steps, walkers, 6))
@@ -126,6 +264,7 @@ def finish_fit(problem, chain_bytes, stats_bytes, shape, archive, context):
     chi2 = float(-2.0 * flat[best_index, -1])
     dof = problem.r.size - len(PARAMETERS)
     curves = evaluate_profile_draws(problem, flat[:, :-1], best_index, context["profile_draws"], context["seed"])
+    context = dict(context, reduced_shear=reduced_shear_diagnostics(problem, flat[:, :-1], best_index))
     save_fit(archive, chain, stats, curves, context)
     print(f"Best retained draw: chi2/dof={chi2:.5g}/{dof}, samples={len(flat)}", flush=True)
     print(f"Saved fit archives: {archive}", flush=True)
