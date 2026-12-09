@@ -138,7 +138,7 @@ bcg::ShearCalibration SelfCalibration::finish(MPI_Comm comm) {
             if (point.count >= cfg_.selfcal_min_count) {
                 cell.prepare_scan(cfg_.memory_bytes()/4);
                 const auto fit = selfcal_fd_pdf(cell, cfg_.selfcal_pdf_bins, cfg_.selfcal_min_count,
-                    cfg_.selfcal_search_width, scratch_, cfg_.memory_bytes()/8, comm);
+                    cfg_.selfcal_search_scale, scratch_, cfg_.memory_bytes()/8, comm);
                 point.status = fit.valid ? 0 : 2;
                 if (fit.valid) { point.value = fit.value; point.sigma = fit.sigma; }
             }

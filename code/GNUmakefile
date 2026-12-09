@@ -6,6 +6,8 @@ MPIEXEC_FLAGS ?=
 
 CATALOG_TEST = $(BUILD_DIR)/test_catalogs
 CATALOG_OBJECTS = $(filter $(BUILD_DIR)/bcg_dr9% $(BUILD_DIR)/esd_config.o $(BUILD_DIR)/esd_lenses.o,$(OBJECTS))
+SELECTION_TEST = $(BUILD_DIR)/test_search_and_cuts
+SELECTION_OBJECTS = $(addprefix $(BUILD_DIR)/,esd_config.o bcg_shear_catalog.o bcg_shear_cuts.o)
 
 $(CATALOG_TEST): tests/catalogs.cpp $(CATALOG_OBJECTS) Makefile GNUmakefile
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) -Iinclude -o $@ $< $(CATALOG_OBJECTS) $(LDLIBS)
@@ -13,12 +15,18 @@ $(CATALOG_TEST): tests/catalogs.cpp $(CATALOG_OBJECTS) Makefile GNUmakefile
 test-catalogs: $(CATALOG_TEST)
 	$(PYTHON) tests/catalogs.py $(CATALOG_TEST) $(MPIEXEC) $(MPIEXEC_FLAGS)
 
+$(SELECTION_TEST): tests/search_and_cuts.cpp include/bcg_pdf_sym.hpp $(SELECTION_OBJECTS) Makefile GNUmakefile
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) -Iinclude -o $@ $< $(SELECTION_OBJECTS) $(LDLIBS)
+
+test-search-and-cuts: $(SELECTION_TEST)
+	$(PYTHON) tests/search_and_cuts.py $(SELECTION_TEST) $(MPIEXEC) $(MPIEXEC_FLAGS)
+
 test-stages: $(TARGET)
 	$(PYTHON) tests/stages.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
 
 clean: clean-tests
 
 clean-tests:
-	rm -f $(CATALOG_TEST)
+	rm -f $(CATALOG_TEST) $(SELECTION_TEST)
 
-.PHONY: test-catalogs test-stages clean-tests
+.PHONY: test-catalogs test-search-and-cuts test-stages clean-tests

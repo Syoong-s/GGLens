@@ -37,5 +37,5 @@ std::vector<ReplicaCosts> replica_chi2(const PairStore &pairs, const std::vector
                                       const ReplicaPdf &pdf, const std::vector<PdfTrials> &jobs,
                                       MPI_Comm comm);
 std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
-    const std::vector<int> &labels, const ReplicaPdf &pdf, double half_width, MPI_Comm comm);
+    const std::vector<int> &labels, const ReplicaPdf &pdf, double search_scale, MPI_Comm comm);
 } // namespace bcg

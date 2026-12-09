@@ -140,7 +140,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.pdf-bins", &c.pdf_bins},
         {"measurement.reduced-shear-response", &c.reduced_shear_response},
         {"measurement.reduced-shear-diagnostics", &c.reduced_shear_diagnostics},
-        {"measurement.pdf-search-width", &c.pdf_search_width},
+        {"measurement.pdf-search-scale", &c.pdf_search_scale},
         {"measurement.jackknife-weight", &c.jackknife_weight},
         {"group_columns.id", &group.id},
         {"group_columns.redshift", &group.redshift},
@@ -173,7 +173,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"calibration.selfcal-fd-bins", &c.selfcal_fd_bins},
         {"calibration.selfcal-pdf-bins", &c.selfcal_pdf_bins},
         {"calibration.selfcal-min-count", &c.selfcal_min_count},
-        {"calibration.selfcal-search-width", &c.selfcal_search_width},
+        {"calibration.selfcal-search-scale", &c.selfcal_search_scale},
         {"external_columns.ra", &c.external_columns.ra},
         {"external_columns.dec", &c.external_columns.dec},
         {"external_columns.zp", &c.external_columns.zp},
@@ -295,8 +295,12 @@ void validate_measurement_config(Config &c) {
         throw std::runtime_error("run.group-list and run.shear-list must be set for measurement");
     validate_cosmology(c.cosmology);
     if (!(c.zmin >= 0 && c.zmax > c.zmin && c.mmax > c.mmin && c.rmin > 0 && c.rmax > c.rmin &&
-          c.dzmin >= 0 && c.n_r_bins >= 1 && c.n_jack >= 2 && c.pdf_bins > 0 && c.pdf_search_width > 0 && std::isfinite(c.pdf_search_width)))
+          c.dzmin >= 0 && c.n_r_bins >= 1 && c.n_jack >= 2 && c.pdf_bins > 0))
         throw std::runtime_error("Invalid measurement parameter range");
+    if (!(std::isfinite(c.pdf_search_scale) && c.pdf_search_scale > 0.0))
+        throw std::runtime_error("measurement.pdf-search-scale must be finite and positive");
+    if (!(std::isfinite(c.selfcal_search_scale) && c.selfcal_search_scale > 0.0))
+        throw std::runtime_error("calibration.selfcal-search-scale must be finite and positive");
     if (c.stage == Stage::all && (c.n_r_bins < 6 || c.n_jack < 7))
         throw std::runtime_error("A combined run needs at least six radial bins and seven requested jackknife regions");
     auto &excluded_ccds = c.cuts.excluded_ccds;
@@ -328,7 +332,7 @@ void validate_measurement_config(Config &c) {
     if (c.self_calibrate) {
         if (!(c.fd_limit() > 0 && c.selfcal_fd_bins >= 2 && c.selfcal_fd_bins <= 100 &&
               c.selfcal_pdf_bins >= 2 && c.selfcal_pdf_bins <= 200 &&
-              c.selfcal_min_count > c.selfcal_pdf_bins && c.selfcal_search_width > 0))
+              c.selfcal_min_count > c.selfcal_pdf_bins))
             throw std::runtime_error("Invalid self-calibration FD settings");
     }
 }

@@ -34,7 +34,7 @@ struct Config {
     double dz_err_k = defaults::dz_err_k;
     CosmologyParameters cosmology;
     int n_r_bins = defaults::n_r_bins, n_jack = defaults::n_jack, pdf_bins = defaults::pdf_bins;
-    double pdf_search_width = 256; // Legacy INI compatibility; the solver uses s_mean +/- 10*w_seed.
+    double pdf_search_scale = defaults::pdf_search_scale;
     std::optional<JackknifeWeight> jackknife_weight;
     int memory_mib = defaults::memory_mib;
     bool fd_corrected = defaults::fd_corrected, self_calibrate = defaults::self_calibrate;
@@ -42,7 +42,7 @@ struct Config {
     bool reduced_shear_diagnostics = false; // Save bounded pair samples for failed responses.
     int selfcal_fd_bins = defaults::selfcal_fd_bins, selfcal_pdf_bins = defaults::selfcal_pdf_bins;
     int selfcal_min_count = defaults::selfcal_min_count;
-    double selfcal_search_width = defaults::selfcal_search_width;
+    double selfcal_search_scale = defaults::selfcal_search_scale;
     int fit_walkers = defaults::fit_walkers, fit_steps = defaults::fit_steps, fit_burn = defaults::fit_burn;
     int fit_ensembles = defaults::fit_ensembles, fit_seed = defaults::fit_seed;
     int fit_profile_draws = defaults::fit_profile_draws;

@@ -21,6 +21,7 @@ inline constexpr double rmin = 0.1, rmax = 100.0, dzmin = 0.2, dz_err_k = 0.0;
 inline constexpr double omega_m = 0.315, h = 0.674, sigma8 = 0.811;
 inline constexpr double omega_b_h2 = 0.02237, spectral_index = 0.965, neutrino_mass = 0.06;
 inline constexpr int n_r_bins = 12, n_jack = 400, pdf_bins = 4;
+inline constexpr double pdf_search_scale = 10.0;
 
 // DR9 positions are one-based for all three tables.
 inline constexpr bcg::LensColumns lens_columns{
@@ -32,8 +33,7 @@ inline constexpr bcg::LensColumns lens_columns{
 // FD restoration and Cartesian calibration
 inline constexpr bool fd_corrected = false, self_calibrate = true;
 inline constexpr int selfcal_fd_bins = 21, selfcal_pdf_bins = 4, selfcal_min_count = 6;
-inline constexpr double selfcal_search_width = 0.2; // Legacy INI compatibility; the solver derives its interval.
-inline constexpr double gf_lim = 0.0015;
+inline constexpr double selfcal_search_scale = 10.0;
 inline constexpr double selfcal_fd_limit = 0.0015; // When the source FD cut is disabled.
 inline constexpr bcg::ShearCalibration calibration{0.0, 0.0, 0.0, 0.0}; // m1, m2, c1, c2
 
@@ -58,30 +58,7 @@ inline constexpr auto external_columns = [] {
     return cols;
 }();
 
-// ==========================================
-// Function: Default source cuts initializer
-// Method: Set source selection defaults to the values in esd.example.ini.
-// ==========================================
-inline constexpr auto cuts = [] {
-    bcg::CutThresholds c{};
-    c.snrfcut = -9999.0;
-    c.snrlow = 10.0;
-    c.snrhigh = -9999.0;
-    c.starcut = 16.0;
-    c.chi2_thresh = 0.01;
-    c.flagcut = -9999.0;
-    c.zplow = 0.0;
-    c.zphigh = 5.0;
-    c.gf_lim = gf_lim;
-    c.imaxcut = 64.0;
-    c.jmaxcut = 64.0;
-    c.psf_chi2_mltp = -9999.0;
-    c.r_half_thresh = -9999.0;
-    c.star_bar_mltp = -9999.0;
-    c.expo_bar_mltp = -9999.0;
-    c.max_dup = 5.0;
-    return c;
-}();
-
+inline constexpr bcg::CutThresholds cuts{};
+inline constexpr double gf_lim = cuts.gf_lim;
 inline constexpr std::initializer_list<int> excluded_ccds = {}; // Equivalent to ccd-cut = [].
 } // namespace bcg_esd::defaults

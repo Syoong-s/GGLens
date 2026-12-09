@@ -50,7 +50,7 @@ s_{\mathrm{mean}}=\frac{\sum_i G_i}{\sum_i D_i},\qquad
 w_{\mathrm{seed}}=\sqrt{\frac{\sum_i(G_i-s_{\mathrm{mean}}D_i)^2}{\sum_iD_i^2}}.
 $$
 
-The initial interval is $[s_{\mathrm{mean}}-10w_{\mathrm{seed}},s_{\mathrm{mean}}+10w_{\mathrm{seed}}]$: its **total width is $20w_{\mathrm{seed}}$**. The sums use the actual retained pairs, including signed responses. The old positive `pdf-search-width` setting is still parsed and validated for INI compatibility but does not set this interval. An undefined mean, a nonpositive or nonfinite scale, or an unrepresentable interval returns the existing invalid-curve status; no alternate seed is substituted.
+The initial interval is $[s_{\mathrm{mean}}-k w_{\mathrm{seed}},s_{\mathrm{mean}}+k w_{\mathrm{seed}}]$, with `[measurement] pdf-search-scale` supplying $k$ (default $10$). The sums use the actual retained pairs, including signed responses. An undefined mean, a nonpositive or nonfinite seed width, or an unrepresentable interval returns the invalid-curve status.
 
 The solver retains its existing independent bracketing and threshold-20 contraction. It expands an unbracketed interval and compares the two quarter-point costs to the midpoint. Each side whose cost exceeds the midpoint by 20 contracts to its quarter point. The final fit uses 200 uniformly spaced trials, with the quadratic solved in local scaled coordinates and its vertex mapped directly back to ESD units. The existing positive-curvature and finite interior-vertex requirements remain. The returned vertex is not evaluated with another sign-count scan and no additional cost or stability acceptance gate is applied.
 

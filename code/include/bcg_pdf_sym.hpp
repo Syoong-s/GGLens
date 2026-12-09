@@ -27,17 +27,21 @@ struct PdfSearchInterval {
     bool valid = false;
 };
 
-// The requested initial total width is 20*w, centered on sum(G)/sum(D).
-// An undefined mean, zero/invalid width, or unrepresentable interval is invalid;
-// no alternative center or width is substituted.
+// ==========================================
+// Function: pdf_search_interval
+// Method: Scale the seed width around sum(G)/sum(D) and reject invalid intervals.
+// ==========================================
 inline PdfSearchInterval pdf_search_interval(long double mean, long double residual_squares,
-                                             long double response_squares) {
+                                             long double response_squares, double search_scale) {
+    if (!(std::isfinite(search_scale) && search_scale > 0.0)) return {};
     if (!(std::isfinite(mean) && std::isfinite(residual_squares) &&
           std::isfinite(response_squares) && residual_squares > 0 && response_squares > 0)) return {};
     const long double width = std::sqrt(residual_squares / response_squares);
     if (!(width > 0 && std::isfinite(width))) return {};
-    const double lo = static_cast<double>(mean - 10 * width);
-    const double hi = static_cast<double>(mean + 10 * width);
+    const long double half_width = search_scale * width;
+    if (!std::isfinite(half_width)) return {};
+    const double lo = static_cast<double>(mean - half_width);
+    const double hi = static_cast<double>(mean + half_width);
     if (!(std::isfinite(lo) && std::isfinite(hi) && hi > lo && std::isfinite(hi - lo))) return {};
     return {lo, hi, true};
 }

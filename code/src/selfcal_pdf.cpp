@@ -141,17 +141,15 @@ std::vector<double> chi2_grid(const bcg::PairStore &store, const std::vector<dou
 
 // ==========================================
 // Function: selfcal_fd_pdf
-// Method: Start at sum(G)/sum(D) +/- 10*w, retaining threshold-20 shrinking and 200-point fitting.
+// Method: Scale the seed interval for this bin before threshold-20 shrinking and 200-point fitting.
 // ==========================================
 FdPdfFit selfcal_fd_pdf(const bcg::PairStore &store, int magnitude_bins, int min_count,
-                       double /* legacy_search_width */, const bcg::ScratchSpace &scratch,
+                       double search_scale, const bcg::ScratchSpace &scratch,
                        std::size_t sort_bytes, MPI_Comm comm) {
     const std::int64_t local_n = store.count;
     std::int64_t total = 0;
     MPI_Allreduce(&local_n, &total, 1, MPI_INT64_T, MPI_SUM, comm);
     if (total < std::max(min_count, magnitude_bins+1)) return {};
-    // Retain the legacy width argument in the API; the initial total width is
-    // fixed at 20*w for this FD bin, with no replacement seed on failure.
     std::array<long double, 2> sums{};
     store.scan([&](const bcg::PairRecord &p) { sums[0] += p.gt; sums[1] += p.det; });
     MPI_Allreduce(MPI_IN_PLACE, sums.data(), 2, MPI_LONG_DOUBLE, MPI_SUM, comm);
@@ -166,7 +164,7 @@ FdPdfFit selfcal_fd_pdf(const bcg::PairStore &store, int magnitude_bins, int min
         squares[1] += d * d;
     });
     MPI_Allreduce(MPI_IN_PLACE, squares.data(), 2, MPI_LONG_DOUBLE, MPI_SUM, comm);
-    const auto interval = bcg::pdf_search_interval(mean, squares[0], squares[1]);
+    const auto interval = bcg::pdf_search_interval(mean, squares[0], squares[1], search_scale);
     if (!interval.valid) return {};
     const auto edges = equal_edges(store, magnitude_bins-1, total, scratch, sort_bytes, comm);
     double left = interval.lo, right = interval.hi;

@@ -290,6 +290,37 @@ ext-off-list = []
     measure("missing-photo-z-error", bare, 2, error="Set external_columns.ext-zp-err")
 
 
+# ==========================================
+# Function: check_search_scale_routing
+# Method: Collapse each solver's seed interval independently and verify the resulting fit status.
+# ==========================================
+def check_search_scale_routing(root, run, settings, snapshot, expected_counts):
+    esd_settings = settings.replace("[measurement]\n", "[measurement]\npdf-search-scale = 1e-100\n")
+    run("small-esd-scale", "[run]\nstage = measure\noutput-dir = small-esd-scale\noutput = sample.dat\n"
+        + esd_settings)
+    small = measurement_path(root / "small-esd-scale")
+    points_name = "sample_fd_points.dat"
+    assert small.with_name(points_name).read_bytes() == snapshot.with_name(points_name).read_bytes()
+    *_, baseline_rows, baseline_replicas, _ = load_measurement(snapshot)
+    *_, rows, replicas, _ = load_measurement(small)
+    np.testing.assert_array_equal(rows["count"], baseline_rows["count"])
+    assert np.isfinite(baseline_rows["tangential"]).any() and np.isfinite(baseline_rows["cross"]).any()
+    assert np.isfinite(baseline_replicas).any(axis=(1, 2)).all()
+    assert np.isnan(rows["tangential"]).all() and np.isnan(rows["cross"]).all()
+    assert np.isnan(replicas).all()
+
+    fd_settings = settings.replace("[calibration]\n", "[calibration]\nselfcal-search-scale = 1e-100\n")
+    run("small-fd-scale", "[run]\nstage = measure\noutput-dir = small-fd-scale\noutput = sample.dat\n"
+        + fd_settings, error="Self-calibration has no valid FD points")
+    points = np.genfromtxt(measurement_path(root / "small-fd-scale").with_name(points_name), names=True)
+    np.testing.assert_array_equal(points["n_sources"], expected_counts)
+    np.testing.assert_array_equal(points["status"], np.where(expected_counts >= 6, 2, 1))
+
+
+# ==========================================
+# Function: check_fd_points
+# Method: Exercise the FD grid, cut selection, calibration output, and search scale routing.
+# ==========================================
 def check_fd_points(root, run):
     inputs = root / "inputs"
     lens_ras = np.loadtxt(inputs / "galaxies.dat", usecols=1)
@@ -344,6 +375,7 @@ def check_fd_points(root, run):
             groups, _, _, _, _, rows, _, _ = load_measurement(snapshot)
             assert groups.sum() == 2 * len(lens_ras)
             assert rows["count"].sum() == 2 * counts.sum() and rows["count"][2] > 0
+            check_search_scale_routing(root, run, settings, snapshot, expected_counts)
 
 
 def check_fd_pull(root, run):

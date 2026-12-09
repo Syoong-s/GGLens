@@ -5,10 +5,12 @@
 
 namespace bcg {
 namespace {
-// Two linear scans collect full/per-region sums for both components. Deletions
-// use differences of region totals, never an additional scan per replica.
+// ==========================================
+// Function: replica_intervals
+// Method: Derive a seed per component and replica from the full and removed moments.
+// ==========================================
 std::array<std::vector<PdfSearchInterval>, 2> replica_intervals(const PairStore &pairs,
-    const std::vector<int> &labels, std::size_t size, MPI_Comm comm) {
+    const std::vector<int> &labels, std::size_t size, double search_scale, MPI_Comm comm) {
     if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()) / 6)
         throw std::runtime_error("PDF initial-moment MPI count overflow");
     std::vector<long double> sums(4 * size, 0);
@@ -68,7 +70,7 @@ std::array<std::vector<PdfSearchInterval>, 2> replica_intervals(const PairStore 
             const long double b = moments[base_moment+1] - (s ? moments[omitted_moment+1] : 0);
             const long double d2 = moments[base_moment+2] - (s ? moments[omitted_moment+2] : 0);
             const long double residual_squares = std::fma(delta * delta, d2, std::fma(-2 * delta, b, a));
-            intervals[c][s] = pdf_search_interval(mean, residual_squares, d2);
+            intervals[c][s] = pdf_search_interval(mean, residual_squares, d2, search_scale);
         }
     }
     return intervals;
@@ -132,12 +134,14 @@ std::vector<double> trials(Phase phase, double lo, double hi) {
 }
 } // namespace
 
+// ==========================================
+// Function: fit_replica_pdf
+// Method: Bracket, shrink, and fit a PDF-SYM curve for each seeded sample.
+// ==========================================
 std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
-    const std::vector<int> &labels, const ReplicaPdf &pdf, double /* legacy_half_width */, MPI_Comm comm) {
+    const std::vector<int> &labels, const ReplicaPdf &pdf, double search_scale, MPI_Comm comm) {
     const auto size = pdf.removed.size() + 1;
-    // The legacy width argument is retained for source compatibility. Each full
-    // or retained sample now starts at its own mean +/- 10*w (total width 20*w).
-    const auto intervals = replica_intervals(pairs, labels, size, comm);
+    const auto intervals = replica_intervals(pairs, labels, size, search_scale, comm);
     std::array<std::vector<Search>,2> states;
     for (int c = 0; c < 2; ++c) {
         states[c].resize(size);

@@ -3,6 +3,8 @@
 #include <optional>
 
 namespace bcg {
+inline constexpr double cut_off = -9999.0;
+
 // ==========================================
 // Function: cut_enabled
 // Method: Honor the disabled threshold for scalar catalog cuts.
@@ -16,11 +18,12 @@ constexpr bool cut_enabled(double threshold) {
 // Method: Store the scalar cuts for compile-time initialization and INI overrides.
 // ==========================================
 struct CutThresholds {
-    double snrfcut, snrlow, snrhigh, starcut;
-    double chi2_thresh, flagcut, zplow, zphigh;
-    double gf_lim, imaxcut, jmaxcut;
-    double psf_chi2_mltp, r_half_thresh;
-    double star_bar_mltp, expo_bar_mltp, max_dup;
+    double snrfcut = cut_off, snrlow = cut_off, snrhigh = cut_off, starcut = cut_off;
+    double chi2_thresh = cut_off, flagcut = cut_off, zplow = cut_off, zphigh = cut_off;
+    double gf_lim = 0.0015; // [calibration] FD limit.
+    double imaxcut = cut_off, jmaxcut = cut_off;
+    double psf_chi2_mltp = cut_off, r_half_thresh = cut_off;
+    double star_bar_mltp = cut_off, expo_bar_mltp = cut_off, max_dup = cut_off;
 };
 
 struct ExternalColumnCut {

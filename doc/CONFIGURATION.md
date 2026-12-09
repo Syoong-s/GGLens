@@ -31,10 +31,12 @@ The release archive includes an annotated template with every supported INI key.
 | `pdf-bins` | `4` | Number of internal magnitude boundaries. Four boundaries give five absolute-residual bins. |
 | `reduced-shear-response` | `true` | Measure and save the local PDF-SYM response to pair geometry. Adds one pair scan for constant geometry, two otherwise. Required for corrected fits; it does not change the ESD or its jackknife replicas. |
 | `reduced-shear-diagnostics` | `false` | With response measurement enabled, save at most 65,536 calibrated tangential pair records for each nonempty bin whose response failed. Smaller bins are saved completely. Adds one scan of each failed bin and a bounded export buffer; does not change ESD, response coefficients, validity checks, or the fit. Each measurement gets a separate diagnostic directory and a copy of its matching snapshot. |
-| `pdf-search-width` | `256` | Legacy positive value retained for INI compatibility. Each component and deletion now derives \(s_{\rm mean}=\sum G/\sum D\), \(w_{\rm seed}=\sqrt{\sum(G-s_{\rm mean}D)^2/\sum D^2}\), and starts at \(s_{\rm mean}\pm10w_{\rm seed}\). This key no longer controls the interval. |
+| `pdf-search-scale` | `10.0` | Finite positive, dimensionless multiplier of the initial PDF-SYM half-width. The full sample and every jackknife replica compute their own seed for each radial bin and component. |
 | `jackknife-weight` | `pair` | Use per-radius deleted pair fractions or choose `equal` for the ordinary delete-one covariance. A fit can override the measurement default. Pull uses the mode recorded by the fit. |
 
 With `dz-err-k` enabled, pairs require `z_source > z_lens + dz-min + dz-err-k × z_error` and a nonnegative source photo-z error. Set the error column with `ext-zp-err`. Its optional quality limits can be applied independently of `dz-err-k`.
+
+Each ESD search starts at \(s_{\rm mean}\pm k\,w_{\rm seed}\), where \(s_{\rm mean}=\sum G/\sum D\), \(w_{\rm seed}=\sqrt{\sum(G-s_{\rm mean}D)^2/\sum D^2}\), and \(k\) is `pdf-search-scale`. The existing bracket search can expand this initial interval.
 
 Use matching cosmology settings when comparing samples. The defaults are `omega-m` at `0.315`, `h` at `0.674`, `sigma8` at `0.811`, `omega-b-h2` at `0.02237`, `spectral-index` at `0.965`, and `neutrino-mass` at `0.06` eV. The program generates its fit inputs from these settings.
 
@@ -98,9 +100,9 @@ Use `ext-mag-i = [11, 10, 30]` to reproduce the former default magnitude cut. Fo
 
 ## Source cuts
 
-Set a scalar threshold below `-999.0` to disable its cut. Omitted keys use the defaults shown in the table.
+Omitted scalar keys under `[cuts]` default to `-9999.0`. Any threshold below `-999.0` disables its cut. The explicit thresholds in the example INI override these defaults and preserve its original sample selection. The calibration FD limit, required science columns, and pair selection still apply.
 
-| Cut key | Default | Behavior | Required column or setting |
+| Cut key | Example INI | Behavior | Required column or setting |
 | --- | --- | --- | --- |
 | `snrfcut` | `-9999.0` (off) | Keep values at least this threshold. | `snr_f` |
 | `snrlow`, `snrhigh` | `10`, `-9999.0` (off) | Keep this source signal-to-noise range, including its endpoints. | `half_light_flux`, `half_light_area` |
@@ -112,9 +114,9 @@ Set a scalar threshold below `-999.0` to disable its cut. Omitted keys use the d
 | `r-half-thresh` | `-9999.0` (off) | Require a source-to-PSF size ratio above this threshold. | `half_light_area`, `psf_fwhm` |
 | `star-bar-mltp`, `expo-bar-mltp` | Both `-9999.0` (off) | Set the global or per-exposure star rejection cut. Per-exposure selection takes precedence when both are enabled. | `mag-stellar-locus`, `half_light_flux`, `half_light_area`, `psf_fwhm`. The per-exposure cut also requires `expo-num`. |
 | `ccd-cut` | `[]` (off) | Exclude rows with any of the listed CCD IDs, across all exposures and shear catalogs. | `ccd-num` |
-| `max-dup` | `5` | Set a positive integer maximum for adjacent rows with the same source position. Blocks over the limit are dropped. | `ra`, `dec` |
+| `max-dup` | `5` | Set a positive integer maximum for adjacent rows with the same source position. Blocks over the limit are dropped. When disabled, the reader processes each row directly and skips duplicate detection and buffering. | `ra`, `dec` |
 
-Enter nonnegative CCD IDs in a list, such as `ccd-cut = [2, 31, 53, 61]`, to exclude those CCDs from measurement and self-calibration. A single ID still uses brackets, such as `ccd-cut = [2]`. Set `ccd-num = 19` if your `CCD_NUM` is in the 19th column. Use `[]`, a blank value, `null`, or `-9999.0` to disable the cut. Blank, `null`, and `-9999.0` entries inside a list are skipped.
+The default `ccd-cut` is an empty list. Enter nonnegative CCD IDs in a list, such as `ccd-cut = [2, 31, 53, 61]`, to exclude those CCDs from measurement and self-calibration. A single ID still uses brackets, such as `ccd-cut = [2]`. Set `ccd-num = 19` if your `CCD_NUM` is in the 19th column. Use `[]`, a blank value, `null`, or `-9999.0` to disable the cut. Blank, `null`, and `-9999.0` entries inside a list are skipped.
 
 ## Calibration
 
@@ -126,7 +128,9 @@ Enter nonnegative CCD IDs in a list, such as `ccd-cut = [2, 31, 53, 61]`, to exc
 | `gf-lim` | `0.0015` | Set the maximum absolute field distortion for each component. A positive value also sets the automatic calibration range from `-gf-lim` to `+gf-lim`. With this cut disabled, automatic calibration uses `0.0015` for the half-range. |
 | `selfcal-fd-bins` | `21` | Number of field-distortion intervals per component when automatic calibration is on. |
 | `selfcal-pdf-bins`, `selfcal-min-count` | `4`, `6` | Keep the defaults for a standard automatic calibration. |
-| `selfcal-search-width` | `0.2` | Legacy positive value retained for INI compatibility. Every FD bin derives the same mean/scale formula as ESD and starts at \(s_{\rm mean}\pm10w_{\rm seed}\), with total width \(20w_{\rm seed}\). This key no longer controls the interval. |
+| `selfcal-search-scale` | `10.0` | Finite positive, dimensionless multiplier of the initial PDF-SYM half-width. Each FD bin and component computes its own seed, using the same formula as ESD. |
+
+Remove the retired `pdf-search-width` and `selfcal-search-width` keys from existing INI files to avoid an `Unknown setting` error. Omitting the new scale keys or setting them to `10.0` reproduces the previous initial intervals. To reproduce the old source selection when an INI omitted cuts, copy the corresponding thresholds from the example INI.
 
 ## Fit and figure
 
