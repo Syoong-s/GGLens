@@ -7,7 +7,7 @@ MPIEXEC_FLAGS ?=
 CATALOG_TEST = $(BUILD_DIR)/test_catalogs
 CATALOG_OBJECTS = $(filter $(BUILD_DIR)/bcg_dr9% $(BUILD_DIR)/esd_config.o $(BUILD_DIR)/esd_lenses.o,$(OBJECTS))
 SELECTION_TEST = $(BUILD_DIR)/test_search_and_cuts
-SELECTION_OBJECTS = $(addprefix $(BUILD_DIR)/,esd_config.o bcg_shear_catalog.o bcg_shear_cuts.o)
+SELECTION_OBJECTS = $(addprefix $(BUILD_DIR)/,esd_config.o bcg_shear_catalog.o bcg_shear_cuts.o bcg_cut_expression.o)
 
 $(CATALOG_TEST): tests/catalogs.cpp $(CATALOG_OBJECTS) Makefile GNUmakefile
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) -Iinclude -o $@ $< $(CATALOG_OBJECTS) $(LDLIBS)

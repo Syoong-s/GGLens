@@ -30,12 +30,12 @@ void check_search_interval() {
 // Function: count_sources
 // Method: Observe row delivery and, for the malformed fixture, the first read error.
 // ==========================================
-std::array<int, 2> count_sources(const std::string &path, const bcg_esd::Config &cfg) {
-    const auto layout = bcg::read_shear_layout(path, cfg.external_columns, cfg.cuts,
+std::array<int, 2> count_sources(const std::vector<std::string> &paths, const bcg_esd::Config &cfg) {
+    const auto layout = bcg::read_shear_layout(paths.front(), cfg.shear_columns, cfg.cuts,
                                                cfg.uses_pair_redshift_error(), MPI_COMM_WORLD);
     std::array<int, 2> totals{};
     try {
-        bcg::for_each_local_source({path}, cfg.cuts, layout, MPI_COMM_WORLD,
+        bcg::for_each_local_source(paths, cfg.cuts, layout, MPI_COMM_WORLD,
             [&](const bcg::Source &, const bcg::BarDatum &) { ++totals[0]; });
     } catch (const std::runtime_error &error) {
         if (std::string_view(error.what()).find("Invalid numeric shear value") != 0) throw;
@@ -55,24 +55,22 @@ int main(int argc, char **argv) {
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     try {
-        if (argc != 3 && argc != 4) throw std::runtime_error("Expected INI path, stage, and optional shear catalog");
+        if (argc < 3) throw std::runtime_error("Expected INI path, stage, and optional shear catalogs");
         check_search_interval();
         const auto cfg = bcg_esd::load_config(argv[1], MPI_COMM_WORLD, argv[2]);
         const auto &c = cfg.cuts;
         if (rank == 0) {
             std::cout << "scales " << cfg.pdf_search_scale << ' ' << cfg.selfcal_search_scale
                       << "\nfd " << c.gf_lim << ' ' << cfg.fd_limit() << "\ncuts";
-            for (const double value : {c.snrfcut, c.snrlow, c.snrhigh, c.starcut, c.chi2_thresh,
-                                       c.flagcut, c.zplow, c.zphigh, c.imaxcut, c.jmaxcut,
-                                       c.psf_chi2_mltp, c.r_half_thresh, c.max_dup, c.star_bar_mltp,
-                                       c.expo_bar_mltp})
+            for (const double value : {c.max_dup, c.star_bar_mltp, c.expo_bar_mltp})
                 std::cout << ' ' << value;
+            std::cout << "\nrules " << c.expressions.size();
             std::cout << "\nccds";
             for (int id : c.excluded_ccds) std::cout << ' ' << id;
             std::cout << '\n';
         }
-        if (argc == 4) {
-            const auto [rows, read_errors] = count_sources(argv[3], cfg);
+        if (argc > 3) {
+            const auto [rows, read_errors] = count_sources(std::vector<std::string>(argv + 3, argv + argc), cfg);
             if (rank == 0) std::cout << "rows " << rows << ' ' << read_errors << '\n';
         }
         MPI_Finalize();

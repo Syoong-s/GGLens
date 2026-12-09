@@ -156,6 +156,10 @@ def read_manifest(directory):
     return metadata, list(csv.DictReader(io.StringIO('\n'.join(table)), delimiter='\t'))
 
 
+# ==========================================
+# Function: measure_settings
+# Method: Configure the minimal source layout and optional response diagnostics.
+# ==========================================
 def measure_settings(name, diagnostics, response=True):
     return f'''[run]
 stage = measure
@@ -175,20 +179,26 @@ h = 0.7
 reduced-shear-response = {str(response).lower()}
 reduced-shear-diagnostics = {str(diagnostics).lower()}
 [external_columns]
-ra = 1
-dec = 2
-zp = 3
+ext-ra = [1, , ]
+ext-dec = [2, , ]
+ext-zp = [3, , ]
+[shear_columns]
+int-g1 = g1
+int-g2 = g2
+int-de = de
+int-h1 = h1
+int-h2 = h2
+int-gf1 = gf1
+int-gf2 = gf2
 [calibration]
 self-calibrate = false
-[cuts]
-snrlow = -9999
-starcut = -9999
-chi2-thresh = -9999
-imaxcut = -9999
-jmaxcut = -9999
 '''
 
 
+# ==========================================
+# Function: fit_settings
+# Method: Configure a short fit from a specific measurement snapshot.
+# ==========================================
 def fit_settings(name, snapshot):
     return f'''[run]
 stage = fit

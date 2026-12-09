@@ -1,15 +1,24 @@
 #include "bcg_shear_cuts.hpp"
-#include <string_view>
 
 namespace bcg {
 namespace {
 using Field = ShearRow::Field;
 
 // ==========================================
-// Function: detect_shear_layout
-// Method: Map the first header's shear.dat fields and the configured metadata positions.
+// Function: normalized_header_name
+// Method: Match table headers without changing the spelling of INI keys.
 // ==========================================
-ShearLayout detect_shear_layout(const std::string &path, const ExternalColumns &external,
+std::string normalized_header_name(std::string name) {
+    std::transform(name.begin(), name.end(), name.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name;
+}
+
+// ==========================================
+// Function: detect_shear_layout
+// Method: Validate the first header, bind inputs and compile configured cut expressions.
+// ==========================================
+ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &shear_columns,
                                 const Cuts &cuts, bool use_pair_redshift_error) {
     std::ifstream in(path);
     std::string header;
@@ -17,99 +26,101 @@ ShearLayout detect_shear_layout(const std::string &path, const ExternalColumns &
     header = trim(header);
     if (!header.empty() && header.front() == '#') header.erase(0, 1);
     std::istringstream input(header);
-    std::vector<std::string> names;
+    std::unordered_map<std::string, int> header_columns;
     for (std::string name; input >> name;) {
-        std::transform(name.begin(), name.end(), name.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        names.push_back(std::move(name));
+        if (header_columns.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()) /
+                                     sizeof(ShearLayout::Column))
+            throw std::runtime_error("Shear header exceeds MPI count limit: " + path);
+        const int index = static_cast<int>(header_columns.size());
+        const auto [previous, inserted] = header_columns.emplace(normalized_header_name(name), index);
+        if (!inserted)
+            throw std::runtime_error("Duplicate shear header '" + name + "' in " + path +
+                " at columns " + std::to_string(previous->second + 1) + " and " + std::to_string(index + 1));
     }
-    if (names.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) / sizeof(ShearLayout::Column))
-        throw std::runtime_error("Shear header exceeds MPI count limit: " + path);
+    if (header_columns.empty()) throw std::runtime_error("Empty shear header: " + path);
+
+    std::unordered_map<std::string, int> named;
+    for (const auto &[key, name] : shear_columns) {
+        if (name.empty()) continue;
+        const auto header_column = header_columns.find(normalized_header_name(name));
+        if (header_column == header_columns.end())
+            throw std::runtime_error("Missing shear header '" + name + "' for shear_columns." + key + ": " + path);
+        named.emplace(key, header_column->second);
+    }
 
     ShearLayout layout;
-    layout.columns.resize(names.size());
-    const auto assign = [&](std::size_t index, Field field) {
+    layout.columns.resize(header_columns.size());
+    const int width = static_cast<int>(layout.columns.size());
+    const auto resolve = [&](const std::string &key) {
+        if (const auto column = named.find(key); column != named.end()) return column->second;
+        if (const auto column = cuts.external.find(key); column != cuts.external.end()) {
+            const int position = column->second.column;
+            if (position == -1) return width - 1;
+            if (position >= 1 && position <= width) return position - 1;
+            throw std::invalid_argument("Set external_columns." + key +
+                " to a valid one-based column number for " + path);
+        }
+        throw std::invalid_argument("Missing or empty column mapping " +
+            std::string(key.compare(0, 4, "int-") == 0 ? "shear_columns." : "external_columns.") +
+            key + ": " + path);
+    };
+    const auto assign = [&](const char *key, Field field) {
+        const int index = resolve(key);
         auto &column = layout.columns[index];
         if (column.destination >= 0)
-            throw std::runtime_error("Shear column assigned twice: " + std::to_string(index + 1));
+            throw std::runtime_error("Shear column assigned twice: " + std::to_string(index + 1) +
+                                     " while assigning " + key + ": " + path);
         column.destination = field;
     };
-    const int width = static_cast<int>(names.size());
-    const auto external_index = [&](int column, const char *key) {
-        if (column < 1 || column > width)
-            throw std::runtime_error("Set external_columns." + std::string(key) +
-                " to a valid one-based column number for " + path);
-        return static_cast<std::size_t>(column - 1);
-    };
-    const auto set_external = [&](int column, Field field, const char *key, bool required) {
-        if (required) assign(external_index(column, key), field);
-    };
-    const auto set_limits = [&](int column, std::optional<double> low, std::optional<double> high, const char *key) {
-        if (!low && !high) return;
-        auto &mapping = layout.columns[external_index(column, key)];
-        if (low) mapping.low = std::max(mapping.low, *low);
-        if (high) mapping.high = std::min(mapping.high, *high);
-        mapping.bounded = true;
-    };
-    set_external(external.ra, Field::ra, "ra", true);
-    set_external(external.dec, Field::dec, "dec", true);
-    set_external(external.zp, Field::zp, "zp", true);
-    if (use_pair_redshift_error) {
-        constexpr char key[] = "ext-zp-err";
-        const auto rule = std::find_if(cuts.external.begin(), cuts.external.end(),
-            [&](const auto &cut) { return cut.key == key; });
-        const int column = rule == cuts.external.end() ? 0 : rule->column;
-        set_external(column, Field::zp_err, key, true);
+    assign("ext-ra", Field::ra);
+    assign("ext-dec", Field::dec);
+    assign("ext-zp", Field::zp);
+    if (use_pair_redshift_error) assign("ext-zp-err", Field::zp_err);
+    if (cuts.ccd_cut_enabled()) assign("ext-ccd-num", Field::ccd_num);
+    if (cuts.exposure_bar_enabled()) assign("ext-expo-num", Field::expo_num);
+    if (cuts.bar_enabled()) {
+        assign("ext-mag-stellar-locus", Field::mag_stellar_locus);
+        assign("int-half_light_flux", Field::half_light_flux);
+        assign("int-half_light_area", Field::half_light_area);
+        assign("int-psf_FWHM", Field::psf_fwhm);
     }
-    set_external(external.mag_stellar_locus, Field::mag_stellar_locus, "mag-stellar-locus", cuts.bar_enabled());
-    set_external(external.expo_num, Field::expo_num, "expo-num", cuts.exposure_bar_enabled());
-    set_external(external.ccd_num, Field::ccd_num, "ccd-num", cuts.ccd_cut_enabled());
-    const int chi2_column = external.expo_chi2 == -1 ? width : external.expo_chi2;
-    set_external(chi2_column, Field::chi2, "expo-chi2", cut_enabled(cuts.chi2_thresh));
+    assign("int-g1", Field::g1);
+    assign("int-g2", Field::g2);
+    assign("int-de", Field::de);
+    assign("int-h1", Field::h1);
+    assign("int-h2", Field::h2);
+    assign("int-gf1", Field::gf1);
+    assign("int-gf2", Field::gf2);
 
-    struct NamedColumn {
-        std::string_view name;
-        Field field;
-        bool needed = true;
-    };
-    const NamedColumn shear_fields[] = {
-        // Moments and field distortion are used by measurement.
-        {"g1", Field::g1}, {"g2", Field::g2}, {"de", Field::de},
-        {"h1", Field::h1}, {"h2", Field::h2}, {"gf1", Field::gf1}, {"gf2", Field::gf2},
-        // Read quality columns when their cuts or the stellar bar consume them.
-        {"snr_f", Field::snr_f, cut_enabled(cuts.snrfcut)},
-        {"half_light_flux", Field::half_light_flux, cuts.needs_snr()},
-        {"half_light_area", Field::half_light_area, cuts.needs_snr() || cuts.needs_psf()},
-        {"psf_fwhm", Field::psf_fwhm, cuts.needs_psf()},
-        {"nstar", Field::nstar, cut_enabled(cuts.starcut)},
-        {"poly_chi2", Field::poly_chi2, cut_enabled(cuts.psf_chi2_mltp)},
-        {"flag", Field::flag, cut_enabled(cuts.flagcut)},
-        {"sigma", Field::sigma, cut_enabled(cuts.flagcut)},
-        {"imax", Field::imax, cut_enabled(cuts.imaxcut)},
-        {"jmax", Field::jmax, cut_enabled(cuts.jmaxcut)},
-    };
-    // CatalogCombiner appends shear.dat after the external catalog. A repeated
-    // label in the external data therefore precedes the shear.dat occurrence.
-    for (const auto &[name, field, needed] : shear_fields) {
-        if (!needed) continue;
-        auto column = names.size();
-        while (column > 0 && (names[column - 1] != name || layout.columns[column - 1].used()))
-            --column;
-        if (column == 0)
-            throw std::runtime_error("Missing shear.dat field " + std::string(name) + ": " + path);
-        assign(column - 1, field);
+    for (const auto &[key, bounds] : cuts.external) {
+        if (!bounds.low && !bounds.high) continue;
+        auto &column = layout.columns[resolve(key)];
+        if (bounds.low) column.low = std::max(column.low, *bounds.low);
+        if (bounds.high) column.high = std::min(column.high, *bounds.high);
+        column.bounded = true;
     }
-    // Custom bounds can also use columns already mapped to named shear fields.
-    for (const auto &cut : cuts.external) set_limits(cut.column, cut.low, cut.high, cut.key.c_str());
+    for (const auto &cut : cuts.expressions) {
+        try {
+            auto code = compile_cut_expression(cut.expression, [&](const std::string &key) {
+                const int index = resolve(key);
+                layout.columns[index].expression_input = true;
+                return index;
+            });
+            const double inf = std::numeric_limits<double>::infinity();
+            layout.rules.push_back({std::move(code), cut.low.value_or(-inf), cut.high.value_or(inf)});
+        } catch (const std::invalid_argument &error) {
+            throw std::runtime_error("INI line " + std::to_string(cut.line) + ": " + cut.key + ": " + error.what());
+        }
+    }
     return layout;
 }
 
 // ==========================================
 // Function: parse_shear_values
-// Method: Extract mapped numeric fields from the shared layout and skip unused tokens.
+// Method: Decode used columns once and keep finite rows in the duplicate stream.
 // ==========================================
 bool parse_shear_values(const std::string &line, ShearRow &row, const ShearLayout &layout,
-                        const std::string &path, std::size_t lineno) {
+                        std::vector<double> &values, const std::string &path, std::size_t lineno) {
     const char *p = line.c_str();
     while (std::isspace(static_cast<unsigned char>(*p))) ++p;
     if (!*p || *p == '#') return false;
@@ -126,7 +137,7 @@ bool parse_shear_values(const std::string &line, ShearRow &row, const ShearLayou
                     std::to_string(lineno) + ", column " + std::to_string(i + 1));
             if (!std::isfinite(value) || std::abs(value) > 1e300) finite_row = false;
             if (column.destination >= 0) row.values[static_cast<std::size_t>(column.destination)] = value;
-            // Leave finite rows in the stream so they still count toward duplicate groups.
+            if (column.expression_input) values[i] = value;
             if (column.bounded && (value < column.low || value > column.high))
                 row.passes_column_cuts = false;
         }
@@ -135,42 +146,64 @@ bool parse_shear_values(const std::string &line, ShearRow &row, const ShearLayou
     return finite_row;
 }
 
+// ==========================================
+// Function: broadcast_records
+// Method: Send only POD column mappings or compiled instructions.
+// ==========================================
+template <typename T>
+void broadcast_records(std::vector<T> &records, int rank, MPI_Comm comm) {
+    static_assert(std::is_trivially_copyable_v<T>, "MPI layouts require trivially copyable records");
+    if (records.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) / sizeof(T))
+        throw std::runtime_error("Shear layout exceeds MPI count limit");
+    int count = static_cast<int>(records.size());
+    MPI_Bcast(&count, 1, MPI_INT, 0, comm);
+    if (rank != 0) records.resize(static_cast<std::size_t>(count));
+    MPI_Bcast(records.data(), static_cast<int>(records.size() * sizeof(T)), MPI_BYTE, 0, comm);
+}
 } // namespace
 
 // ==========================================
 // Function: read_shear_layout
-// Method: Read only the first catalog header on rank zero and broadcast its width and mapping.
+// Method: Read the first header on rank zero and broadcast the shared layout and code.
 // ==========================================
-ShearLayout read_shear_layout(const std::string &first_path, const ExternalColumns &external,
+ShearLayout read_shear_layout(const std::string &first_path, const ShearColumns &shear_columns,
                               const Cuts &cuts, bool use_pair_redshift_error, MPI_Comm comm) {
-    static_assert(std::is_trivially_copyable_v<ShearLayout::Column>, "MPI shear mapping requires POD");
     int rank = 0;
     MPI_Comm_rank(comm, &rank);
     ShearLayout layout;
-    if (rank == 0) layout = detect_shear_layout(first_path, external, cuts, use_pair_redshift_error);
-    int width = static_cast<int>(layout.columns.size());
-    MPI_Bcast(&width, 1, MPI_INT, 0, comm);
-    if (rank != 0) layout.columns.resize(static_cast<std::size_t>(width));
-    MPI_Bcast(layout.columns.data(), static_cast<int>(layout.columns.size() * sizeof(ShearLayout::Column)),
-              MPI_BYTE, 0, comm);
+    if (rank == 0) {
+        layout = detect_shear_layout(first_path, shear_columns, cuts, use_pair_redshift_error);
+    } else {
+        const double inf = std::numeric_limits<double>::infinity();
+        for (const auto &cut : cuts.expressions)
+            layout.rules.push_back({{}, cut.low.value_or(-inf), cut.high.value_or(inf)});
+    }
+    broadcast_records(layout.columns, rank, comm);
+    for (auto &rule : layout.rules) broadcast_records(rule.code, rank, comm);
     return layout;
 }
 
 // ==========================================
 // Function: for_each_shear_row
-// Method: Decode one catalog with the shared column mapping and emit its numeric rows in order.
+// Method: Decode one catalog and evaluate row cuts using reusable expression buffers.
 // ==========================================
 void for_each_shear_row(const std::string &path, const ShearLayout &layout,
                         const std::function<void(const ShearRow &)> &visit) {
     std::ifstream in(path);
     if (!in) throw std::runtime_error("Cannot read shear catalog: " + path);
     in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    std::vector<double> values(layout.rules.empty() ? 0 : layout.columns.size());
+    std::vector<double> stack;
     std::string line;
     std::size_t lineno = 1;
     while (std::getline(in, line)) {
         ++lineno;
         ShearRow row;
-        if (parse_shear_values(line, row, layout, path, lineno)) visit(row);
+        if (!parse_shear_values(line, row, layout, values, path, lineno)) continue;
+        if (row.passes_column_cuts)
+            row.passes_column_cuts = std::all_of(layout.rules.begin(), layout.rules.end(),
+                [&](const auto &rule) { return evaluate_cut_expression(rule.code, values, stack, rule.low, rule.high); });
+        visit(row);
     }
     if (!in.eof()) throw std::runtime_error("I/O failure reading: " + path);
 }

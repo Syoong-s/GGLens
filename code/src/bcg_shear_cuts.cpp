@@ -19,36 +19,16 @@ bool select_shear_row(const ShearRow &row, const Cuts &cuts, Source &source, Bar
     const double ra = v[Field::ra], dec = v[Field::dec], zp = v[Field::zp];
     const double gf1 = v[Field::gf1], gf2 = v[Field::gf2];
 
-    // Sky coordinates and photometric selection.
+    // Coordinate validity and the optional calibration FD limit.
     if (ra < 0 || ra >= 360 || dec < -90 || dec > 90) return false;
-    if (cut_enabled(cuts.zplow) && zp <= cuts.zplow) return false;
-    if (cut_enabled(cuts.zphigh) && zp >= cuts.zphigh) return false;
-
-    // Exposure, PSF, and stamp quality.
-    if (cut_enabled(cuts.chi2_thresh) && v[Field::chi2] > cuts.chi2_thresh) return false;
-    if (cut_enabled(cuts.psf_chi2_mltp) && v[Field::poly_chi2] > cuts.psf_chi2_mltp) return false;
-    if (cut_enabled(cuts.starcut) && v[Field::nstar] < cuts.starcut) return false;
-    if (cut_enabled(cuts.flagcut) && v[Field::flag] * v[Field::sigma] > cuts.flagcut) return false;
-    if (cut_enabled(cuts.imaxcut) && v[Field::imax] >= cuts.imaxcut) return false;
-    if (cut_enabled(cuts.jmaxcut) && v[Field::jmax] >= cuts.jmaxcut) return false;
     if (cut_enabled(cuts.gf_lim) && (std::abs(gf1) > cuts.gf_lim || std::abs(gf2) > cuts.gf_lim)) return false;
 
-    // SNR and size use half-light area. The size ratio also uses PSF FWHM.
-    const bool need_snr = cuts.needs_snr(), need_psf = cuts.needs_psf();
-    const double area = v[Field::half_light_area], psf = v[Field::psf_fwhm];
-    if ((need_snr || need_psf) && area <= 0) return false;
-    if (need_psf && psf <= 0) return false;
-    if (cut_enabled(cuts.snrfcut) && v[Field::snr_f] < cuts.snrfcut) return false;
-    const double snr = need_snr ? v[Field::half_light_flux] / std::sqrt(area) : 0.0;
-    if (cut_enabled(cuts.snrlow) && snr < cuts.snrlow) return false;
-    if (cut_enabled(cuts.snrhigh) && snr > cuts.snrhigh) return false;
-    constexpr double pi = 3.14159265358979323846;
-    const double rhalf = need_psf ? std::sqrt(area / pi) * 0.2628 * 2.0 : 0.0;
-    if (cut_enabled(cuts.r_half_thresh) && rhalf <= cuts.r_half_thresh * psf) return false;
-
-    source = Source({ra, dec, zp, v[Field::g1], v[Field::g2], v[Field::de],
-                     v[Field::h1], v[Field::h2], gf1, gf2, v[Field::zp_err]});
     if (cuts.bar_enabled()) {
+        const double area = v[Field::half_light_area], psf = v[Field::psf_fwhm];
+        if (area <= 0 || psf <= 0) return false;
+        constexpr double pi = 3.14159265358979323846;
+        const double snr = v[Field::half_light_flux] / std::sqrt(area);
+        const double rhalf = std::sqrt(area / pi) * 0.2628 * 2.0;
         bar = {v[Field::mag_stellar_locus], (rhalf - psf) / psf, snr, 0};
         if (cuts.exposure_bar_enabled()) {
             const double exposure = v[Field::expo_num];
@@ -59,6 +39,8 @@ bool select_shear_row(const ShearRow &row, const Cuts &cuts, Source &source, Bar
                 throw std::runtime_error("Non-integer exposure ID for enabled exposure bar");
         }
     }
+    source = Source({ra, dec, zp, v[Field::g1], v[Field::g2], v[Field::de],
+                     v[Field::h1], v[Field::h2], gf1, gf2, v[Field::zp_err]});
     return true;
 }
 

@@ -1,6 +1,6 @@
 # Configuration
 
-Pass the configuration file path to `esd_bcg_mpi`. When the path is omitted, the program looks for `esd.ini` in the launch directory and uses built-in defaults if the file is absent. Omitted keys use their defaults. Relative paths in the INI start from the launch directory, with the output path rules below.
+Pass the configuration file path to `esd_bcg_mpi`. When the path is omitted, the program opens `esd.ini` in the launch directory. Omitted keys use their defaults where available. Relative paths in the INI start from the launch directory, with the output path rules below.
 
 The release archive includes an annotated template with every supported INI key. A `#` after a value starts an inline comment. Use single or double quotes to keep a literal `#` in a path or title. [INI template](../code/esd.example.ini)
 
@@ -63,60 +63,50 @@ Each section accepts `delimiter = whitespace` (default), `comma`, or `tab`. Set 
 
 For `id = 0`, numbering starts at `1` in each file and counts every data record, including rows that fail a selection cut. The Member table uses these IDs in its configured join columns. [Input layouts and example](INPUTS.md#group-galaxy-and-member-catalogs)
 
-## Shear column positions
+## Shear columns
 
-Set each applicable key in `[external_columns]` to its one-based position in the shear catalogs.
+Under `[shear_columns]`, map each `int-*` configuration key to the actual catalog header. For example, `int-g1 = FQ_G1` reads the column labeled `FQ_G1`. Use the exact configuration key, including its capitalization, in an expression. The header lookup itself ignores case. Rank 0 checks for duplicate labels and resolves every nonempty mapping in the first file. Leave a mapping blank to skip lookup and make its key unavailable to cuts. The literal `null` is invalid here. Additional `int-*` keys can map any other numeric column.
 
-| Key | Default | When to set it |
-| --- | ---: | --- |
-| `ra`, `dec`, `zp` | `5`, `6`, `17` | In every run, match your RA, Dec, and photometric redshift columns. |
-| `mag-stellar-locus` | `11` | Select the magnitude column for the global or per-exposure star-bar fit. |
-| `expo-num` | `0` (unset) | Supply the exposure ID position when using `expo-bar-mltp`. |
-| `ccd-num` | `0` (unset) | Supply the `CCD_NUM` column position when using `ccd-cut`. |
-| `expo-chi2` | `-1` | Supply the exposure quality position when using `chi2-thresh`. Use `-1` for the last column. |
+Measurement requires `int-g1`, `int-g2`, `int-de`, `int-h1`, `int-h2`, `int-gf1`, and `int-gf2`. The stellar-bar cut also requires `int-half_light_flux`, `int-half_light_area`, and `int-psf_FWHM`. The reader parses row values only for columns used by measurement or enabled cuts. [Input formats](INPUTS.md#shear-catalogs)
 
-### Additional column cuts
+### External columns
 
-Use `ext-<name> = [column, lower limit, upper limit]` under `[external_columns]` for morphology, magnitudes, magnitude errors, and other numeric columns. Add one rule for each quantity or band you want to cut and give each rule a unique name. Use `ext-zp-err` for the source photo-z error.
+Use `ext-<name> = [column, lower limit, upper limit]` under `[external_columns]`. Positions start at 1. Use `-1` for the last column. A column with two unbounded limits can still be referenced by an expression or by a measurement feature.
 
-```ini
-[external_columns]
-zp = 17
-mag-stellar-locus = 11
-ext-mash = [4, 0, 0]
-ext-mag-g = [11, 18, 25]
-ext-mag-r = [13, 19, 24]
-ext-mag-err-g = [12, 0, 0.2]
-ext-mag-err-r = [14, 0, 0.15]
-ext-zp-err = [18, 0, 0.1]
-ext-snr = [22, 10, null]
-```
+| Key | When required |
+| --- | --- |
+| `ext-ra`, `ext-dec`, `ext-zp` | Measurement needs RA, Dec, and source photo-z. |
+| `ext-zp-err` | Required when `dz-err-k` is active. |
+| `ext-mag-stellar-locus` | Required for global or per-exposure stellar-bar cuts. |
+| `ext-expo-num` | Required for the per-exposure stellar-bar cut. |
+| `ext-ccd-num` | Required for a nonempty `ccd-cut`. |
 
-Column numbers are one-based and limits include their endpoints. Every active rule must pass, including when several rules use the same column or a column also used in measurement. Use a blank, `null`, or `-9999.0` for a disabled slot in the triplet. A disabled column or two disabled bounds skips the range cut. A blank value, `null`, `-9999.0`, or `[]` can disable the whole entry.
-
-Set `ext-zp-err = [18, null, null]` to use column 18 in pair selection without an error range cut. An active `dz-err-k` requires a valid column in `ext-zp-err`. Configure the redshift itself with the scalar `zp` column and `zplow` and `zphigh` limits in `[cuts]`.
-
-Use `ext-mag-i = [11, 10, 30]` to reproduce the former default magnitude cut. For a previous morphology target of `1` in column 4 with a tolerance of `0.001`, use `ext-mash = [4, 0.999, 1.001]`.
+Additional keys such as `ext-expo-chi2 = [-1, , ]` and `ext-mag-i = [11, 10, 30]` can supply data to expressions or apply a direct range cut. A blank, `null`, or `-9999.0` in the position slot disables the entire column mapping.
 
 ## Source cuts
 
-Omitted scalar keys under `[cuts]` default to `-9999.0`. Any threshold below `-999.0` disables its cut. The explicit thresholds in the example INI override these defaults and preserve its original sample selection. The calibration FD limit, required science columns, and pair selection still apply.
+Source cuts default to disabled. The example INI explicitly enables the previous example thresholds and uses inclusive endpoints. Required coordinate and numerical validity checks and the lens–source pairing criteria apply independently.
 
-| Cut key | Example INI | Behavior | Required column or setting |
-| --- | --- | --- | --- |
-| `snrfcut` | `-9999.0` (off) | Keep values at least this threshold. | `snr_f` |
-| `snrlow`, `snrhigh` | `10`, `-9999.0` (off) | Keep this source signal-to-noise range, including its endpoints. | `half_light_flux`, `half_light_area` |
-| `zplow`, `zphigh` | `0`, `5` | Keep source photo-z strictly between the active limits. | `zp` |
-| `starcut` | `16` | Require at least this number of stars. | `nstar` |
-| `chi2-thresh`, `psf-chi2-mltp` | `0.01`, `-9999.0` (off) | Keep the corresponding quality value at or below the threshold. | `expo-chi2` and `poly_chi2`, respectively |
-| `flagcut` | `-9999.0` (off) | Keep `flag × sigma` at or below the threshold. | `flag`, `sigma` |
-| `imaxcut`, `jmaxcut` | `64`, `64` | Keep each value strictly below its active limit. | `imax`, `jmax` |
-| `r-half-thresh` | `-9999.0` (off) | Require a source-to-PSF size ratio above this threshold. | `half_light_area`, `psf_fwhm` |
-| `star-bar-mltp`, `expo-bar-mltp` | Both `-9999.0` (off) | Set the global or per-exposure star rejection cut. Per-exposure selection takes precedence when both are enabled. | `mag-stellar-locus`, `half_light_flux`, `half_light_area`, `psf_fwhm`. The per-exposure cut also requires `expo-num`. |
-| `ccd-cut` | `[]` (off) | Exclude rows with any of the listed CCD IDs, across all exposures and shear catalogs. | `ccd-num` |
-| `max-dup` | `5` | Set a positive integer maximum for adjacent rows with the same source position. Blocks over the limit are dropped. When disabled, the reader processes each row directly and skips duplicate detection and buffering. | `ra`, `dec` |
+Use `cut-<name> = [expression, lower limit, upper limit]` under `[cut]`. Quote every column reference with backticks and include its full `int-*` or `ext-*` key.
 
-The default `ccd-cut` is an empty list. Enter nonnegative CCD IDs in a list, such as `ccd-cut = [2, 31, 53, 61]`, to exclude those CCDs from measurement and self-calibration. A single ID still uses brackets, such as `ccd-cut = [2]`. Set `ccd-num = 19` if your `CCD_NUM` is in the 19th column. Use `[]`, a blank value, `null`, or `-9999.0` to disable the cut. Blank, `null`, and `-9999.0` entries inside a list are skipped.
+```ini
+[cut]
+cut-snr = [`int-half_light_flux` / sqrt(`int-half_light_area`), 10, null]
+cut-zp = [`ext-zp`, 0, 5]
+cut-snr-or-stars = [`int-SNR_F` >= 8 || `int-nstar` >= 20, 1, 1]
+```
+
+Both `[cut]` and `[external_columns]` use inclusive ranges. A blank, `null`, or `-9999.0` in a bound slot means unbounded. Two unbounded slots disable the range rule. You can also disable a complete cut by leaving it blank or setting it to `[]`, `null`, or `-9999.0`. All enabled rules must pass.
+
+Expressions support parentheses, scientific notation, arithmetic `+ - * / % ^`, comparison `< <= > >= == !=`, and logical `! && ||`. Multiplication, division, and remainder bind more tightly than addition and subtraction. Power is right-associative and binds more tightly than unary operators. Comparisons and logical operators return `0` or `1`. Logical AND and OR short-circuit. Functions are `sqrt`, `abs`, `min`, `max`, `log`, `log10`, `exp`, and `pow`. Rows whose evaluated expressions encounter a domain error or produce a non-finite result fail the rule.
+
+| Specialized key under `[cut]` | Default | Behavior |
+| --- | --- | --- |
+| `max-dup` | `-9999.0` | A positive integer caps the size of adjacent same-position groups. Disabled mode reads rows directly. |
+| `ccd-cut` | `[]` | Exclude the listed nonnegative CCD IDs. Set `ext-ccd-num` to the actual position. |
+| `star-bar-mltp`, `expo-bar-mltp` | `-9999.0` | Set global or per-exposure stellar rejection thresholds. Per-exposure selection takes precedence when both are enabled. |
+
+A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`, or `-9999.0` list element is skipped in `ccd-cut`.
 
 ## Calibration
 
@@ -125,12 +115,10 @@ The default `ccd-cut` is an empty list. Enter nonnegative CCD IDs in a list, suc
 | `fd-corrected` | `false` | Set to `true` if field distortion was already removed from input `g1` and `g2`. |
 | `self-calibrate` | `true` | Estimate calibration values from this run. Set to `false` to use manual values. |
 | `m1`, `m2`, `c1`, `c2` | `0` | Supply manual values when automatic calibration is off. Use `m1` and `m2` greater than `-1`. |
-| `gf-lim` | `0.0015` | Set the maximum absolute field distortion for each component. A positive value also sets the automatic calibration range from `-gf-lim` to `+gf-lim`. With this cut disabled, automatic calibration uses `0.0015` for the half-range. |
+| `gf-lim` | `-9999.0` (off) | Set the maximum absolute field distortion for each component. A positive value also sets the automatic calibration range from `-gf-lim` to `+gf-lim`. With the catalog cut disabled, automatic calibration uses a grid half-width of `0.0015`. The example INI explicitly sets the cut to `0.0015`. |
 | `selfcal-fd-bins` | `21` | Number of field-distortion intervals per component when automatic calibration is on. |
 | `selfcal-pdf-bins`, `selfcal-min-count` | `4`, `6` | Keep the defaults for a standard automatic calibration. |
 | `selfcal-search-scale` | `10.0` | Finite positive, dimensionless multiplier of the initial PDF-SYM half-width. Each FD bin and component computes its own seed, using the same formula as ESD. |
-
-Remove the retired `pdf-search-width` and `selfcal-search-width` keys from existing INI files to avoid an `Unknown setting` error. Omitting the new scale keys or setting them to `10.0` reproduces the previous initial intervals. To reproduce the old source selection when an INI omitted cuts, copy the corresponding thresholds from the example INI.
 
 ## Fit and figure
 

@@ -1,4 +1,4 @@
-"""Exercise INI coverage, independent search scales, and duplicate-cut dispatch."""
+"""Exercise INI coverage, expression cuts, and duplicate-cut dispatch."""
 
 from configparser import ConfigParser
 from pathlib import Path
@@ -8,7 +8,22 @@ import sys
 import tempfile
 
 
-EXTERNAL = "[external_columns]\nra = 1\ndec = 2\nzp = 3\n"
+NAMES = ("poly_chi2 xc yc sigma nstar imax jmax half_light_flux half_light_area flag "
+         "psf_FWHM SNR_F ra dec gf1 gf2 g1 g2 de h1 h2 cos2 sin2 parity").split()
+COLUMNS = """\
+[external_columns]
+ext-ra = [1, , ]
+ext-dec = [2, , ]
+ext-zp = [3, , ]
+[shear_columns]
+int-g1 = g1
+int-g2 = g2
+int-de = de
+int-h1 = h1
+int-h2 = h2
+int-gf1 = gf1
+int-gf2 = gf2
+"""
 SHEAR_HEADER = "# ra dec zp g1 g2 de h1 h2 gf1 gf2\n"
 
 
@@ -20,11 +35,13 @@ def check_example_coverage(code):
     source = (code / "src/esd_config.cpp").read_text()
     supported = set(re.findall(r'^\s*\{"([\w.-]+)", &', source, re.MULTILINE))
     example = ConfigParser(interpolation=None, inline_comment_prefixes=("#",))
+    example.optionxform = str
     example.read(code / "esd.example.ini")
     actual = {f"{section}.{key}" for section in example for key in example[section]}
-    # ext-<name> is open-ended; ext-zp-err is additionally read by pair selection.
-    assert "external_columns.ext-zp-err" in actual
-    fixed = {key for key in actual if not key.startswith("external_columns.ext-")}
+    assert {f"ext-{key}" for key in ("ra", "dec", "zp", "zp-err", "mag-stellar-locus",
+                                    "expo-num", "ccd-num", "expo-chi2")} <= set(example["external_columns"])
+    assert list(example["shear_columns"].items()) == [(f"int-{name}", name) for name in NAMES]
+    fixed = {key for key in actual if not key.startswith(("external_columns.ext-", "shear_columns.int-", "cut.cut-"))}
     assert fixed == supported, (supported - fixed, fixed - supported)
 
 
@@ -57,24 +74,28 @@ def main():
             values = {}
             for line in result.stdout.splitlines():
                 key, _, numbers = line.partition(" ")
-                if key in {"scales", "fd", "cuts", "ccds", "rows"}:
+                if key in {"scales", "fd", "cuts", "ccds", "rules", "rows"}:
                     values[key] = list(map(float, numbers.split()))
             return values
 
         defaults = run("")
-        assert defaults == {"scales": [10, 10], "fd": [0.0015, 0.0015],
-                            "cuts": [-9999] * 15, "ccds": []}
-        overrides = run("[cuts]\nstarcut = 12\nccd-cut = [31, null, 2, 2]\n")
-        assert overrides["cuts"] == [-9999] * 3 + [12] + [-9999] * 11
+        assert defaults == {"scales": [10, 10], "fd": [-9999, 0.0015],
+                            "cuts": [-9999] * 3, "rules": [0], "ccds": []}
+        overrides = run("[cut]\nmax-dup = 12\nccd-cut = [31, null, 2, 2]\n")
+        assert overrides["cuts"] == [12, -9999, -9999]
         assert overrides["ccds"] == [2, 31]
-        assert run("[calibration]\ngf-lim = -9999\n")["fd"] == [-9999, 0.0015]
+        assert run("[calibration]\ngf-lim = 0.002\n")["fd"] == [0.002, 0.002]
+        run("[run]\nstage = fit\n", stage="fit")
+        run("[cuts]\nmax-dup = 5\n", error="Unknown section cuts")
+        run("[external_columns]\nra = 5\n", error="Unknown setting external_columns.ra")
 
         example = (code / "esd.example.ini").read_text()
         for stage in ("all", "measure", "fit", "pull"):
             values = run(example, stage=stage)
             assert values["scales"] == [10, 10]
-            assert values["cuts"] == [-9999, 10, -9999, 16, 0.01, -9999, 0, 5,
-                                      64, 64, -9999, -9999, 5, -9999, -9999]
+            assert values["cuts"] == [5, -9999, -9999]
+            assert values["rules"] == [6]
+            assert values["fd"] == [0.0015, 0.0015]
             assert values["ccds"] == []
 
         for section, prefix, scales in (("measurement", "pdf", [5, 10]),
@@ -94,27 +115,76 @@ def main():
         unused = root / "unused.dat"
         unused.write_text(SHEAR_HEADER.rstrip() + " snr_f nstar imax jmax ccd\n"
                           "1 0 0.9 0.01 0.02 1 0 0 0 0 unused unused unused unused unused\n")
-        assert run(EXTERNAL, unused)["rows"] == [1, 0]
-        run(EXTERNAL + "[cuts]\nstarcut = 10\n", catalog, error="Missing shear.dat field nstar")
+        assert run(COLUMNS + "int-nstar = nstar\n", unused)["rows"] == [1, 0]
+        run(COLUMNS + "int-nstar = nstar\n", catalog, error="Missing shear header 'nstar' for shear_columns.int-nstar")
+        run(COLUMNS + "int-nstar = null\n", catalog, error="expected a shear header name or an empty mapping")
         missing = root / "missing.dat"
         missing.write_text(SHEAR_HEADER.replace(" gf2", ""))
-        run(EXTERNAL, missing, error="Missing shear.dat field gf2")
+        run(COLUMNS, missing, error="Missing shear header 'gf2'")
+        duplicate = root / "duplicate.dat"
+        duplicate.write_text(SHEAR_HEADER.rstrip() + " RA\n" + groups[0].rstrip() + " 1\n")
+        run(COLUMNS, duplicate, ranks=3, error="at columns 1 and 11")
+        assert run(COLUMNS, catalog, duplicate, ranks=3)["rows"] == [113, 0]
 
         # A group reader buffers the first row until it can inspect the next row.
         # Delivery before a second-row parse error proves the direct reader ran.
         malformed = root / "malformed.dat"
         malformed.write_text(SHEAR_HEADER + groups[0] + "broken\n")
         for ranks in (1, 3):
-            assert run(EXTERNAL, catalog, ranks=ranks)["rows"] == [112, 0]
+            assert run(COLUMNS, catalog, ranks=ranks)["rows"] == [112, 0]
             for limit, expected in ((-9999, 112), (1, 1), (5, 6), (100, 112)):
-                config = EXTERNAL + f"[cuts]\nmax-dup = {limit}\n"
+                config = COLUMNS + f"[cut]\nmax-dup = {limit}\n"
                 assert run(config, catalog, ranks=ranks)["rows"] == [expected, 0]
                 assert run(config, malformed, ranks=ranks)["rows"] == [int(limit < 0), 1]
-            assert run(EXTERNAL, malformed, ranks=ranks)["rows"] == [1, 1]
+            assert run(COLUMNS, malformed, ranks=ranks)["rows"] == [1, 1]
         for bad in (0, 2.5, -1, 2147483648):
-            run(EXTERNAL + f"[cuts]\nmax-dup = {bad}\n", error="cuts.max-dup must be")
-        run("[run]\nmemory-mb = 64\n[cuts]\nmax-dup = 1000000\n", error="exceeds memory")
+            run(COLUMNS + f"[cut]\nmax-dup = {bad}\n", error="cut.max-dup must be")
+        run("[run]\nmemory-mb = 64\n[cut]\nmax-dup = 1000000\n", error="exceeds memory")
         run("[run]\nmemory-mb = 63\n", error="run.memory-mb must be")
+
+        mapped = root / "mapped.dat"
+        mapped.write_text(SHEAR_HEADER.replace(" g1 ", " FQ_G1 ").rstrip() + " Flux Area SNR\n" +
+                          "".join(f"{i} 0 .9 .02 .03 1 0 0 .002 0 {flux} {area} {snr}\n"
+                                  for i, (flux, area, snr) in enumerate(
+                                      [(20, 4, 8), (40, 4, 7), (20, 0, 9), (18, 4, 8)], 1)))
+        mapped_settings = (COLUMNS.replace("int-g1 = g1", "int-g1 = FQ_G1")
+                           + "int-flux = Flux\nint-area = Area\nint-SNR_F = SNR\nint-absent =\n")
+        assert run(mapped_settings, mapped)["rows"] == [4, 0]
+        assert run(mapped_settings + "[calibration]\ngf-lim = 0.0015\n", mapped)["rows"] == [0, 0]
+        ccd = mapped_settings.replace("[external_columns]\n", "[external_columns]\next-ccd-num = [-1, , ]\n")
+        assert run(ccd + "[cut]\nccd-cut = [8]\n", mapped)["rows"] == [2, 0]
+        both = mapped_settings + """\
+[cut]
+cut-snr = [`int-flux` / sqrt(`int-area`), 10, {}]
+cut-snrf = [min(`int-SNR_F`, max(`ext-zp`, 10)), 8, null] # Cross-column expression.
+cut-domain = [`int-area` > 0 || 1 / 0, 1, 1]
+cut-ops = [-2^2 + 2^3^2 + 7 % 4 + pow(2, 3) + exp(0) + log(1) + log10(100) + abs(-2) + min(2, 3), 526, 526]
+cut-disabled = [`int-absent`, null, -9999.0]
+"""
+        for limit in ("", "null", "-9999.0"):
+            assert run(both.format(limit), mapped, ranks=3)["rows"] == [1, 0]
+        assert run(mapped_settings + "[cut]\ncut-short = [`int-area` == 0 || 1/`int-area` > 0, 1, 1]\n",
+                   mapped)["rows"] == [4, 0]
+        for expression, error in (("int-flux", "unquoted column"), ("`flux`", "full int-* or ext-*"),
+                                  ("`int-absent`", "Missing or empty column mapping"),
+                                  ("`int-flux", "unclosed backtick"), ("sqrt(1, 2)", "expected ')'"),
+                                  ("1e999", "expected a finite number")):
+            run(mapped_settings + f"[cut]\ncut-bad = [{expression}, 0, null]\n", mapped, error=error)
+        run(mapped_settings + "[cut]\ncut-bad = [`int-flux`, 11, 10]\n", mapped, error="lower limit exceeds upper")
+
+        # The versioned template preserves the old thresholds with inclusive endpoints.
+        full = root / "example.dat"
+        prefix_names = [f"meta{i}" for i in range(1, 18)]
+        base = {key: 0 for key in prefix_names + NAMES + ["Chi2"]}
+        base.update(meta5=10, meta17=5, half_light_flux=20, half_light_area=4, nstar=16,
+                    imax=64, jmax=64, de=1, Chi2=0.01)
+        all_names = prefix_names + NAMES + ["Chi2"]
+        rows = [base] + [dict(base, meta5=i, **change) for i, change in enumerate(
+            ({"meta17": 5.1}, {"imax": 65}, {"jmax": 65}, {"nstar": 15}, {"Chi2": 0.02},
+             {"half_light_flux": 19}, {"gf2": 0.002}), 11)]
+        full.write_text("# " + " ".join(all_names) + "\n" +
+                        "".join(" ".join(str(row[key]) for key in all_names) + "\n" for row in rows))
+        assert run(example, full, ranks=3)["rows"] == [1, 0]
     print("INI coverage, PDF search intervals, and source selection passed")
 
 

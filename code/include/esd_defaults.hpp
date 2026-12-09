@@ -2,7 +2,6 @@
 #include "bcg_calibration.hpp"
 #include "bcg_dr9.hpp"
 #include "bcg_shear_cuts.hpp"
-#include <initializer_list>
 
 namespace bcg_esd::defaults {
 // INI discovery and paths
@@ -45,20 +44,4 @@ inline constexpr char fit_python_path[] = "";
 inline constexpr char fit_plot[] = "";
 inline constexpr char plot_title[] = ""; // Derived from the center when empty.
 
-// Positions are one-based. CatalogCombiner appends the exposure chi2.
-inline constexpr auto external_columns = [] {
-    bcg::ExternalColumns cols{};
-    cols.ra = 5;
-    cols.dec = 6;
-    cols.zp = 17;
-    cols.mag_stellar_locus = 11;
-    cols.expo_num = 0; // Set explicitly for the per-exposure bar.
-    cols.ccd_num = 0; // Set explicitly for the CCD cut.
-    cols.expo_chi2 = -1; // Last column.
-    return cols;
-}();
-
-inline constexpr bcg::CutThresholds cuts{};
-inline constexpr double gf_lim = cuts.gf_lim;
-inline constexpr std::initializer_list<int> excluded_ccds = {}; // Equivalent to ccd-cut = [].
 } // namespace bcg_esd::defaults

@@ -90,7 +90,20 @@ def main():
         fixtures.write_inputs(work/"inputs")
         old_config = work/"legacy-measure.ini"
         old_config.write_text("[run]\nstage = measure\noutput-dir = legacy-measure\noutput = sample.dat\n"
-                              +fixtures.CATALOG_SETTINGS)
+                              + fixtures.CATALOG_SETTINGS.split("[external_columns]", 1)[0]
+                              + """[external_columns]
+ra = 1
+dec = 2
+zp = 3
+[calibration]
+self-calibrate = false
+[cuts]
+snrlow = -9999
+starcut = -9999
+chi2-thresh = -9999
+imaxcut = -9999
+jmaxcut = -9999
+""")
         env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    MPLCONFIGDIR=str(work/"matplotlib"))
         old = subprocess.run(launcher+[str(args.legacy_executable.resolve()), str(old_config)], cwd=work,

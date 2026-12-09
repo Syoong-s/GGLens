@@ -136,17 +136,19 @@ n-jack = 8
 omega-m = 0.28
 h = 0.7
 [external_columns]
-ra = 1
-dec = 2
-zp = 3
+ext-ra = [1, , ]
+ext-dec = [2, , ]
+ext-zp = [3, , ]
+[shear_columns]
+int-g1 = g1
+int-g2 = g2
+int-de = de
+int-h1 = h1
+int-h2 = h2
+int-gf1 = gf1
+int-gf2 = gf2
 [calibration]
 self-calibrate = false
-[cuts]
-snrlow = -9999
-starcut = -9999
-chi2-thresh = -9999
-imaxcut = -9999
-jmaxcut = -9999
 """
                 config = work/(run_name+".ini")
                 config.write_text(settings)

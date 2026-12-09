@@ -65,20 +65,18 @@ shear/tile_001.cat
 shear/tile_002.cat
 ```
 
-Each catalog starts with a single whitespace-separated header, optionally beginning with `#`. Use the same column order for every shear file in a run. A standard single shear catalog contains one row per source with the following columns.
+Each catalog starts with a whitespace-separated header, optionally beginning with `#`. Rank 0 resolves the layout from the first file. Names must be unique without regard to case, including the external columns in a combined catalog. Use the same layout in all input files. Rename duplicate names before combining catalogs.
+
+The standard shear block contains these columns.
 
 ```text
-# (External catalog fields) EXPO_NUM ccD_NUM poly_chi2 xc yc sigma nstar imax jmax half_light_flux half_light_area flag psf_FWHM SNR_F ra dec gf1 gf2 g1 g2 de h1 h2 cos2 sin2 parity Chi2
+poly_chi2 xc yc sigma nstar imax jmax half_light_flux half_light_area flag psf_FWHM SNR_F ra dec gf1 gf2 g1 g2 de h1 h2 cos2 sin2 parity
 ```
 
-The required named shear columns for every run are **`g1`, `g2`, `de`, `h1`, `h2`, `gf1`, and `gf2`**. The default cuts also require `half_light_flux`, `half_light_area`, `nstar`, `imax`, and `jmax`, plus the configured magnitude and exposure quality columns.
-
-Names are case-insensitive. If an imported column repeats a shear name, put the intended shear column later in the header.
-
-Use degrees for RA and Dec, with RA in `[0, 360)` and Dec in `[-90, 90]`. The default photo-z cuts keep `0 < zp < 5`. For the header below, set `ra = 1`, `dec = 2`, `zp = 3`, and `expo-chi2 = -1` under `[external_columns]`. These are one-based positions, with `-1` selecting the last column for exposure quality. Set `mag-stellar-locus = 4` to fit the star bar with this magnitude. Use `ext-mag-i = [4, 10, 30]` for a magnitude cut on that column.
+Supply source RA, Dec, and photo-z through `ext-ra`, `ext-dec`, and `ext-zp`. RA and Dec are in degrees with ranges `[0, 360)` and `[-90, 90]`. A minimal header can use the layout below.
 
 ```text
-# ra dec zphot mag g1 g2 de h1 h2 gf1 gf2 half_light_flux half_light_area nstar imax jmax expo_chi2
+# ra dec zphot g1 g2 de h1 h2 gf1 gf2
 ```
 
-Add the columns needed by any optional cuts you enable. Magnitudes, magnitude errors, photo-z error, morphology, exposure ID, CCD ID, and exposure quality use column positions. Use `ext-` rules with one-based positions to filter on additional numeric columns. [Source-cut columns](CONFIGURATION.md#source-cuts) · [Additional column cuts](CONFIGURATION.md#additional-column-cuts)
+For that layout use `ext-ra = [1, , ]`, `ext-dec = [2, , ]`, and `ext-zp = [3, , ]` under `[external_columns]`. Under `[shear_columns]`, map the seven required `int-*` measurement keys to the corresponding header names. When adapting the full example INI to a smaller catalog, leave unused mappings blank and disable any cuts that depend on them. [Shear columns and cuts](CONFIGURATION.md#shear-columns)

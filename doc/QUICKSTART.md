@@ -6,7 +6,7 @@ Prepare a numbered list of Group, Galaxy, and Member catalogs and a separate lis
 
 ## 2. Create the run configuration
 
-Save a configuration file such as `esd.ini`. The example below uses a shear header that starts with `ra dec zphot mag` and ends with exposure quality. Set the column positions to match your files. [Shear header example](INPUTS.md#shear-catalogs)
+Save a configuration file such as `esd.ini`. The example below uses the minimal shear header with `ra dec zphot` followed by the seven shear fields. Match the positions and header names to your files. [Shear header example](INPUTS.md#shear-catalogs)
 
 ```ini
 [run]
@@ -19,16 +19,23 @@ output = ESD_results.dat
 center = bcg
 
 [external_columns]
-ra = 1
-dec = 2
-zp = 3
-mag-stellar-locus = 4
-expo-chi2 = -1
+ext-ra = [1, , ]
+ext-dec = [2, , ]
+ext-zp = [3, , ]
+
+[shear_columns]
+int-g1 = g1
+int-g2 = g2
+int-de = de
+int-h1 = h1
+int-h2 = h2
+int-gf1 = gf1
+int-gf2 = gf2
 ```
 
 Omitted settings use their defaults. For a different lens layout, set positions in `[group_columns]`, `[galaxy_columns]`, and `[member_columns]`. The default group sample has redshifts from `0.3` up to but excluding `0.4` and catalog log masses from `13.0` up to but excluding `14.2`. Set `z-min`, `z-max`, `logm-min`, and `logm-max` in `[measurement]` to choose another sample. Set `[calibration] fd-corrected = true` if field distortion was already removed from the input shear values. [Lens column settings](CONFIGURATION.md#group-galaxy-and-member-columns)
 
-The default measurement uses 12 radial bins from `0.1` to `100.0` comoving Mpc divided by `h`, with automatic calibration enabled. To turn off a default scalar cut, set its value below `-999.0`. [Full INI example](../code/esd.example.ini) · [Configuration guide](CONFIGURATION.md)
+The default measurement uses 12 radial bins from `0.1` to `100.0` comoving Mpc divided by `h`, with automatic calibration enabled. Source cuts default to disabled. The full INI example enables explicit quality thresholds. [Full INI example](../code/esd.example.ini) · [Configuration guide](CONFIGURATION.md)
 
 ## 3. Launch the program
 
@@ -46,7 +53,7 @@ Launch from the run directory and pass the path to your INI file. Use your alloc
 mpirun -np "$SLURM_NTASKS" /path/to/FQ_GGLens/code/esd_bcg_mpi "/path/to/esd.ini"
 ```
 
-Omit the INI argument to use `esd.ini` in the launch directory. If that file is absent, the program uses its built-in defaults. Relative paths inside the INI start from the launch directory.
+Omit the INI argument to use `esd.ini` in the launch directory. Relative paths inside the INI start from the launch directory.
 
 With the example settings, the stage archives go in `results/measurement/` and `results/fit/`. The final ESD figure, ESD table and posterior figure go in `results/`. Use a distinct `output` name or `output-dir` for each sample or fit you want to keep. [Result files](RESULTS.md)
 

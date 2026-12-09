@@ -32,17 +32,19 @@ r-max = 25.6
 n-r-bins = 7
 n-jack = 12
 {COSMOLOGY}[external_columns]
-ra = 1
-dec = 2
-zp = 3
+ext-ra = [1, , ]
+ext-dec = [2, , ]
+ext-zp = [3, , ]
+[shear_columns]
+int-g1 = g1
+int-g2 = g2
+int-de = de
+int-h1 = h1
+int-h2 = h2
+int-gf1 = gf1
+int-gf2 = gf2
 [calibration]
 self-calibrate = false
-[cuts]
-snrlow = -9999
-starcut = -9999
-chi2-thresh = -9999
-imaxcut = -9999
-jmaxcut = -9999
 """
 
 FIT_SETTINGS = f"""\
@@ -183,6 +185,10 @@ def check_sparse_lens(root, run):
     assert np.count_nonzero(removed[2]) == 1 and np.isnan(replicas[:, 2]).all()
 
 
+# ==========================================
+# Function: check_photometric_selection
+# Method: Exercise external limits, expression rules, and optional photo-z error pairing.
+# ==========================================
 def check_photometric_selection(root, run):
     inputs = root / "inputs"
     # The two endpoints of each quality range pass. The lenses are at z=0.35.
@@ -222,15 +228,20 @@ def check_photometric_selection(root, run):
 
     bare = CATALOG_SETTINGS.replace("n-r-bins = 7\nn-jack = 12", "n-r-bins = 1\nn-jack = 2")
     settings = bare.replace("inputs/shear.list", "inputs/photometry.list").replace(
-        "zp = 3\n", """\
-zp = 3
-mag-stellar-locus = 17
+        "ext-zp = [3, , ]\n", """\
+ext-zp = [3, , ]
+ext-mag-stellar-locus = [17, , ]
 ext-mag-g = [11, 18, 21]
 ext-mag-r = [12, 21, 24]
 ext-mag-unused = [13, null, ]
 ext-mag-err-g = [14, 0.01, 0.05]
 ext-mag-err-r = [15, 0.06, 0.10]
 ext-zp-err = [16, 0.025, 0.25]
+""").replace("[shear_columns]\n", """\
+[shear_columns]
+int-half_light_flux = half_light_flux
+int-half_light_area = half_light_area
+int-psf_FWHM = psf_fwhm
 """)
 
     def measure(name, settings, k, error=None):
@@ -245,13 +256,13 @@ ext-zp-err = [16, 0.025, 0.25]
         "ext-mag-err-r = [15, 0.06, 0.10]", "ext-mag-err-r = -9999.0"
     )
     assert measure("photometry-no-mag-errors", no_mag_errors, 2) == (2 * repeats * 10, 2 * repeats * 7)
-    morphology = settings.replace("zp = 3\n", "zp = 3\next-mash = [22, 1, 1]\n")
+    morphology = settings.replace("ext-zp = [3, , ]\n", "ext-zp = [3, , ]\next-mash = [22, 1, 1]\n")
     assert measure("photometry-morphology", morphology, 2) == (2 * repeats * 5, 2 * repeats * 2)
-    assert measure("photometry-star-bar", settings + "star-bar-mltp = 1\n", 2) == (2 * repeats * 6, 2 * repeats * 3)
+    assert measure("photometry-star-bar", settings + "[cut]\nstar-bar-mltp = 1\n", 2) == (2 * repeats * 6, 2 * repeats * 3)
     assert measure("photometry-error-cut-only", settings, 0) == (2 * repeats * 6, 2 * repeats * 5)
     pair_only = settings.replace("ext-zp-err = [16, 0.025, 0.25]", "ext-zp-err = [16, null, null]")
     assert measure("photometry-pair-error-only", pair_only, 2) == (2 * repeats * 8, 2 * repeats * 5)
-    assert measure("photometry-fixed-zp", settings + "zplow = 0.79\nzphigh = 1.1\n", 2) == (
+    assert measure("photometry-fixed-zp", settings + "[cut]\ncut-zp = [`ext-zp` > 0.79 && `ext-zp` < 1.1, 1, 1]\n", 2) == (
         2 * repeats * 3, 2 * repeats * 2
     )
     measure("photometry-bad-length", settings.replace("[11, 18, 21]", "[11, 18]"), 2,
@@ -259,12 +270,12 @@ ext-zp-err = [16, 0.025, 0.25]
     for name, value in (("bad-brackets", "[11, 18, 21"), ("legacy-list", "11, 18, 21"), ("legacy-single", "11")):
         measure(f"photometry-{name}", settings.replace("[11, 18, 21]", value), 2,
                 error="expected a square-bracketed list")
-    measure("photometry-old-cut-key", settings + "mag-low = [18, 21]\n", 2,
-            error="Unknown setting cuts.mag-low")
+    measure("photometry-old-cut-key", settings + "[cut]\nmag-low = [18, 21]\n", 2,
+            error="Unknown setting cut.mag-low")
 
     # Intersect custom limits on zp and reuse a named shear field without masking its mapping.
-    custom = settings.replace("zp = 3\n", """\
-zp = 3
+    custom = settings.replace("ext-zp = [3, , ]\n", """\
+ext-zp = [3, , ]
 ext-zp-low = [3, 0.79, null]
 ext-zp-high = [3, -9999.0, 0.9]
 ext-de = [6, 1, 1]
@@ -284,7 +295,7 @@ ext-off-list = []
             error="Set external_columns.ext-score to a valid one-based column number")
 
     # These catalogs have no error column. A disabled k bypasses column lookup.
-    bare = bare.replace("zp = 3\n", "zp = 3\next-zp-err = [16, null, null]\n")
+    bare = bare.replace("ext-zp = [3, , ]\n", "ext-zp = [3, , ]\next-zp-err = [16, null, null]\n")
     for k in (0, -9999.0):
         assert measure(f"no-photo-z-error-{k}", bare, k) == (16 * 6 * 96, 16 * 6 * 96)
     measure("missing-photo-z-error", bare, 2, error="Set external_columns.ext-zp-err")
@@ -528,6 +539,7 @@ def main():
         env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    MPLCONFIGDIR=str(root / "matplotlib"))
 
+        # Write the INI and check the requested stage outcome.
         def run(name, settings, *options, error=None):
             ini = root / f"{name}.ini"
             ini.write_text(settings)

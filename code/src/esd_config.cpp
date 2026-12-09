@@ -22,6 +22,10 @@ void validate_cosmology(const CosmologyParameters &c) {
 }
 
 namespace {
+// ==========================================
+// Function: parse_ini_value
+// Method: Strip inline comments outside quoted strings and expression column names.
+// ==========================================
 std::string parse_ini_value(const std::string &input) {
     const std::string value = bcg::trim(input);
     if (!value.empty() && (value.front() == '"' || value.front() == '\'')) {
@@ -33,7 +37,12 @@ std::string parse_ini_value(const std::string &input) {
                 return value.substr(1, end - 1);
         }
     }
-    return bcg::trim(value.substr(0, value.find('#')));
+    bool quoted_column = false;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        if (value[i] == '`') quoted_column = !quoted_column;
+        if (value[i] == '#' && !quoted_column) return bcg::trim(value.substr(0, i));
+    }
+    return value;
 }
 
 template <typename T>
@@ -55,6 +64,10 @@ bool is_disabled_list_value(const std::string &value) {
     return number == -9999.0 && end == value.c_str() + value.size();
 }
 
+// ==========================================
+// Function: list_entries
+// Method: Keep commas inside functions and backtick references within their list item.
+// ==========================================
 std::vector<std::string> list_entries(const std::string &input) {
     const std::string value = bcg::trim(input);
     if (is_disabled_list_value(value)) return {};
@@ -65,12 +78,21 @@ std::vector<std::string> list_entries(const std::string &input) {
 
     std::vector<std::string> entries;
     std::size_t start = 0;
-    for (;;) {
-        const auto comma = contents.find(',', start);
-        entries.push_back(bcg::trim(contents.substr(start, comma - start)));
-        if (comma == std::string::npos) break;
-        start = comma + 1;
+    int depth = 0;
+    bool quoted_column = false;
+    for (std::size_t i = 0; i < contents.size(); ++i) {
+        if (contents[i] == '`') quoted_column = !quoted_column;
+        if (quoted_column) continue;
+        if (contents[i] == '(') ++depth;
+        if (contents[i] == ')' && --depth < 0) throw std::invalid_argument("unmatched ')'");
+        if (contents[i] == ',' && depth == 0) {
+            entries.push_back(bcg::trim(contents.substr(start, i - start)));
+            start = i + 1;
+        }
     }
+    if (quoted_column) throw std::invalid_argument("unclosed backtick-quoted column");
+    if (depth) throw std::invalid_argument("unmatched '('");
+    entries.push_back(bcg::trim(contents.substr(start)));
     return entries;
 }
 
@@ -91,16 +113,54 @@ std::vector<int> parse_ccd_cut(const std::string &value) {
     return ids;
 }
 
-std::optional<bcg::ExternalColumnCut> parse_external_cut(const std::string &key, const std::string &value) {
-    const auto entries = list_entries(value);
-    if (entries.empty() || (entries.size() == 1 && is_disabled_list_value(entries.front()))) return std::nullopt;
-    if (entries.size() != 3) throw std::invalid_argument("expected [column, lower limit, upper limit]");
-    const auto column = parse_optional_number<int>(entries[0]);
+// ==========================================
+// Function: parse_range_entries
+// Method: Decode a selector and two optional inclusive numeric bounds.
+// ==========================================
+std::vector<std::string> parse_range_entries(const std::string &value, const char *format) {
+    auto entries = list_entries(value);
+    if (entries.empty() || (entries.size() == 1 && is_disabled_list_value(entries.front()))) return {};
+    if (entries.size() != 3) throw std::invalid_argument(format);
+    return entries;
+}
+
+// ==========================================
+// Function: parse_bounds
+// Method: Share unbounded sentinel handling and range validation across rule types.
+// ==========================================
+std::pair<std::optional<double>, std::optional<double>> parse_bounds(const std::vector<std::string> &entries) {
     const auto low = parse_optional_number<double>(entries[1]);
     const auto high = parse_optional_number<double>(entries[2]);
-    if (!column) return std::nullopt;
     if (low && high && *low > *high) throw std::invalid_argument("lower limit exceeds upper limit");
-    return bcg::ExternalColumnCut{key, *column, low, high};
+    return {low, high};
+}
+
+// ==========================================
+// Function: parse_external_column
+// Method: Retain an available column even when its own bounds are both disabled.
+// ==========================================
+std::optional<bcg::ExternalColumn> parse_external_column(const std::string &value) {
+    const auto entries = parse_range_entries(value, "expected [column, lower limit, upper limit]");
+    if (entries.empty()) return std::nullopt;
+    const auto column = parse_optional_number<int>(entries[0]);
+    if (!column) return std::nullopt;
+    if (*column < -1 || *column == 0)
+        throw std::invalid_argument("expected a positive one-based column number or -1");
+    const auto [low, high] = parse_bounds(entries);
+    return bcg::ExternalColumn{*column, low, high};
+}
+
+// ==========================================
+// Function: parse_expression_cut
+// Method: Keep only rules with a bound and save their INI location for compiler errors.
+// ==========================================
+std::optional<bcg::ExpressionCut> parse_expression_cut(const std::string &key, const std::string &value, int line) {
+    const auto entries = parse_range_entries(value, "expected [expression, lower limit, upper limit]");
+    if (entries.empty()) return std::nullopt;
+    const auto [low, high] = parse_bounds(entries);
+    if (!low && !high) return std::nullopt;
+    if (entries[0].empty()) throw std::invalid_argument("expected a cut expression");
+    return bcg::ExpressionCut{key, entries[0], line, low, high};
 }
 
 // ==========================================
@@ -174,29 +234,10 @@ void apply_ini(Config &c, const std::string &text) {
         {"calibration.selfcal-pdf-bins", &c.selfcal_pdf_bins},
         {"calibration.selfcal-min-count", &c.selfcal_min_count},
         {"calibration.selfcal-search-scale", &c.selfcal_search_scale},
-        {"external_columns.ra", &c.external_columns.ra},
-        {"external_columns.dec", &c.external_columns.dec},
-        {"external_columns.zp", &c.external_columns.zp},
-        {"external_columns.mag-stellar-locus", &c.external_columns.mag_stellar_locus},
-        {"external_columns.expo-num", &c.external_columns.expo_num},
-        {"external_columns.ccd-num", &c.external_columns.ccd_num},
-        {"external_columns.expo-chi2", &c.external_columns.expo_chi2},
-        {"cuts.snrfcut", &c.cuts.snrfcut},
-        {"cuts.snrlow", &c.cuts.snrlow},
-        {"cuts.snrhigh", &c.cuts.snrhigh},
-        {"cuts.starcut", &c.cuts.starcut},
-        {"cuts.chi2-thresh", &c.cuts.chi2_thresh},
-        {"cuts.flagcut", &c.cuts.flagcut},
-        {"cuts.zplow", &c.cuts.zplow},
-        {"cuts.zphigh", &c.cuts.zphigh},
-        {"cuts.imaxcut", &c.cuts.imaxcut},
-        {"cuts.jmaxcut", &c.cuts.jmaxcut},
-        {"cuts.psf-chi2-mltp", &c.cuts.psf_chi2_mltp},
-        {"cuts.r-half-thresh", &c.cuts.r_half_thresh},
-        {"cuts.max-dup", &c.cuts.max_dup},
-        {"cuts.star-bar-mltp", &c.cuts.star_bar_mltp},
-        {"cuts.expo-bar-mltp", &c.cuts.expo_bar_mltp},
-        {"cuts.ccd-cut", &c.cuts.excluded_ccds},
+        {"cut.max-dup", &c.cuts.max_dup},
+        {"cut.star-bar-mltp", &c.cuts.star_bar_mltp},
+        {"cut.expo-bar-mltp", &c.cuts.expo_bar_mltp},
+        {"cut.ccd-cut", &c.cuts.excluded_ccds},
         {"fit.input", &c.fit_input_path},
         {"fit.walkers", &c.fit_walkers},
         {"fit.steps", &c.fit_steps},
@@ -213,7 +254,7 @@ void apply_ini(Config &c, const std::string &text) {
     };
     const std::unordered_set<std::string> sections{
         "run", "measurement", "group_columns", "galaxy_columns", "member_columns",
-        "calibration", "external_columns", "cuts", "fit", "plots"
+        "calibration", "shear_columns", "external_columns", "cut", "fit", "plots"
     };
     std::unordered_set<std::string> seen;
     std::istringstream input(text);
@@ -236,14 +277,26 @@ void apply_ini(Config &c, const std::string &text) {
         const auto name = bcg::trim(line.substr(0, equal));
         const std::string key = section + "." + name;
         const auto found = settings.find(key);
-        const bool external_cut = found == settings.end() && section == "external_columns" &&
-                                  name.size() > 4 && name.compare(0, 4, "ext-") == 0;
-        if (found == settings.end() && !external_cut) throw error("Unknown setting " + key);
+        const bool shear = section == "shear_columns" && name.size() > 4 && name.compare(0, 4, "int-") == 0;
+        const bool external = section == "external_columns" && name.size() > 4 && name.compare(0, 4, "ext-") == 0;
+        const bool expression = section == "cut" && name.size() > 4 && name.compare(0, 4, "cut-") == 0;
+        if (found == settings.end() && !shear && !external && !expression) throw error("Unknown setting " + key);
         if (!seen.insert(key).second) throw error("Repeated setting " + key);
         const auto value = parse_ini_value(line.substr(equal + 1));
         try {
-            if (external_cut) {
-                if (auto cut = parse_external_cut(name, value)) c.cuts.external.push_back(std::move(*cut));
+            if (shear) {
+                if (value == "null" || value.find_first_of(" \t\r\n") != std::string::npos)
+                    throw std::invalid_argument("expected a shear header name or an empty mapping");
+                c.shear_columns.emplace(name, value);
+                continue;
+            }
+            if (external) {
+                if (auto column = parse_external_column(value)) c.cuts.external.emplace(name, *column);
+                continue;
+            }
+            if (expression) {
+                if (auto rule = parse_expression_cut(key, value, lineno))
+                    c.cuts.expressions.push_back(std::move(*rule));
                 continue;
             }
             std::visit([&](auto dest) {
@@ -307,18 +360,15 @@ void validate_measurement_config(Config &c) {
     std::sort(excluded_ccds.begin(), excluded_ccds.end());
     excluded_ccds.erase(std::unique(excluded_ccds.begin(), excluded_ccds.end()), excluded_ccds.end());
     if (!excluded_ccds.empty() && excluded_ccds.front() < 0)
-        throw std::runtime_error("cuts.ccd-cut requires nonnegative CCD IDs");
+        throw std::runtime_error("cut.ccd-cut requires nonnegative CCD IDs");
     const auto &cuts = c.cuts;
     using bcg::cut_enabled;
     const bool limit_duplicates = cut_enabled(cuts.max_dup);
     if (limit_duplicates && (!(cuts.max_dup >= 1 && cuts.max_dup <= std::numeric_limits<int>::max()) ||
                              cuts.max_dup != std::trunc(cuts.max_dup)))
-        throw std::runtime_error("cuts.max-dup must be a positive integer or below -999");
+        throw std::runtime_error("cut.max-dup must be a positive integer or below -999");
     if (cut_enabled(cuts.gf_lim) && cuts.gf_lim < 0)
         throw std::runtime_error("calibration.gf-lim must be nonnegative or below -999");
-    if ((cut_enabled(cuts.zplow) && cut_enabled(cuts.zphigh) && cuts.zphigh <= cuts.zplow) ||
-        (cut_enabled(cuts.snrlow) && cut_enabled(cuts.snrhigh) && cuts.snrhigh < cuts.snrlow))
-        throw std::runtime_error("Invalid shear-cut parameter range");
     if (static_cast<std::uint64_t>(c.pdf_bins + 1LL) * 400 > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
         c.n_jack == std::numeric_limits<int>::max())
         throw std::runtime_error("PDF/replica dimensions exceed MPI count limits");
@@ -425,19 +475,16 @@ Config load_config(const char *ini_path, MPI_Comm comm, const char *stage_overri
     MPI_Comm_rank(comm, &rank);
     std::string text;
     if (rank == 0) {
-        const bool explicit_path = ini_path != nullptr;
-        const std::string path = explicit_path ? ini_path : defaults::ini_name;
-        if (explicit_path || bcg::fs::exists(path)) {
-            if (!bcg::fs::is_regular_file(path))
-                throw std::runtime_error("INI is not a regular file: '" + path + "'");
-            std::ifstream in(path);
-            if (!in) throw std::runtime_error("Cannot open INI: " + path);
-            std::ostringstream contents;
-            contents << in.rdbuf();
-            if (in.bad() || contents.bad()) throw std::runtime_error("Cannot read INI: " + path);
-            text = std::move(contents).str();
-            std::cout << "INI overrides: " << path << std::endl;
-        }
+        const std::string path = ini_path ? ini_path : defaults::ini_name;
+        if (!bcg::fs::is_regular_file(path))
+            throw std::runtime_error("Missing or invalid INI: " + path);
+        std::ifstream in(path);
+        if (!in) throw std::runtime_error("Cannot open INI: " + path);
+        std::ostringstream contents;
+        contents << in.rdbuf();
+        if (in.bad() || contents.bad()) throw std::runtime_error("Cannot read INI: " + path);
+        text = std::move(contents).str();
+        std::cout << "INI overrides: " << path << std::endl;
         if (text.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
             throw std::runtime_error("INI exceeds MPI broadcast limit");
     }
