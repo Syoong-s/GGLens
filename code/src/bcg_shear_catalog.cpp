@@ -26,35 +26,57 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
     header = trim(header);
     if (!header.empty() && header.front() == '#') header.erase(0, 1);
     std::istringstream input(header);
-    std::unordered_map<std::string, int> header_columns;
+    std::vector<std::string> header_columns;
+    std::unordered_map<std::string, std::vector<int>> positions_by_name;
     for (std::string name; input >> name;) {
         if (header_columns.size() >= static_cast<std::size_t>(std::numeric_limits<int>::max()) /
                                      sizeof(ShearLayout::Column))
             throw std::runtime_error("Shear header exceeds MPI count limit: " + path);
         const int index = static_cast<int>(header_columns.size());
-        const auto [previous, inserted] = header_columns.emplace(normalized_header_name(name), index);
-        if (!inserted)
-            throw std::runtime_error("Duplicate shear header '" + name + "' in " + path +
-                " at columns " + std::to_string(previous->second + 1) + " and " + std::to_string(index + 1));
+        positions_by_name[normalized_header_name(name)].push_back(index);
+        header_columns.push_back(std::move(name));
     }
     if (header_columns.empty()) throw std::runtime_error("Empty shear header: " + path);
 
     const auto section = [](const std::string &key) {
         return key.compare(0, 4, "int-") == 0 ? "shear_columns." : "external_columns.";
     };
-    std::unordered_map<std::string, int> named;
-    for (const auto &[key, name] : shear_columns) {
-        if (name.empty()) continue;
-        const auto header_column = header_columns.find(normalized_header_name(name));
-        if (header_column == header_columns.end())
-            throw std::runtime_error("Missing shear header '" + name + "' for " + section(key) + key + ": " + path);
-        named.emplace(key, header_column->second);
+    std::unordered_map<std::string, int> mapped;
+    for (const auto &[key, mapping] : shear_columns) {
+        const auto &name = mapping.name;
+        if (!mapping.position && name.empty()) continue;
+        const auto setting = std::string(section(key)) + key;
+        if (mapping.position) {
+            const int position = *mapping.position;
+            if (position < 1 || static_cast<std::size_t>(position) > header_columns.size())
+                throw std::runtime_error("Column " + std::to_string(position) + " is out of range for " +
+                    setting + " in " + path + " (header has " + std::to_string(header_columns.size()) + " columns)");
+            const auto &actual = header_columns[position - 1];
+            if (!name.empty() && normalized_header_name(actual) != normalized_header_name(name))
+                throw std::runtime_error("Header mismatch for " + setting + " in " + path +
+                    ": column " + std::to_string(position) + " is '" + actual + "', expected '" + name + "'");
+            mapped.emplace(key, position - 1);
+            continue;
+        }
+        const auto candidates = positions_by_name.find(normalized_header_name(name));
+        if (candidates == positions_by_name.end())
+            throw std::runtime_error("Missing shear header '" + name + "' for " + setting + ": " + path);
+        if (candidates->second.size() > 1) {
+            std::ostringstream positions;
+            for (std::size_t i = 0; i < candidates->second.size(); ++i) {
+                if (i) positions << ", ";
+                positions << candidates->second[i] + 1;
+            }
+            throw std::runtime_error("Ambiguous shear header '" + name + "' for " + setting + " in " +
+                                     path + " at columns " + positions.str());
+        }
+        mapped.emplace(key, candidates->second.front());
     }
 
     ShearLayout layout;
     layout.columns.resize(header_columns.size());
     const auto resolve = [&](const std::string &key) {
-        if (const auto column = named.find(key); column != named.end()) return column->second;
+        if (const auto column = mapped.find(key); column != mapped.end()) return column->second;
         throw std::invalid_argument("Missing or empty column mapping " + std::string(section(key)) + key + ": " + path);
     };
     const auto assign = [&](const char *key, Field field) {

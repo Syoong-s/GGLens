@@ -136,17 +136,17 @@ n-jack = 8
 omega-m = 0.28
 h = 0.7
 [external_columns]
-ext-ra = ra
-ext-dec = dec
-ext-zp = zp
+ext-ra = `ra`
+ext-dec = `dec`
+ext-zp = `zp`
 [shear_columns]
-int-g1 = g1
-int-g2 = g2
-int-de = de
-int-h1 = h1
-int-h2 = h2
-int-gf1 = gf1
-int-gf2 = gf2
+int-g1 = `g1`
+int-g2 = `g2`
+int-de = `de`
+int-h1 = `h1`
+int-h2 = `h2`
+int-gf1 = `gf1`
+int-gf2 = `gf2`
 [calibration]
 self-calibrate = false
 """

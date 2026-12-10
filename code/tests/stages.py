@@ -32,17 +32,17 @@ r-max = 25.6
 n-r-bins = 7
 n-jack = 12
 {COSMOLOGY}[external_columns]
-ext-ra = ra
-ext-dec = dec
-ext-zp = zp
+ext-ra = `ra`
+ext-dec = `dec`
+ext-zp = `zp`
 [shear_columns]
-int-g1 = g1
-int-g2 = g2
-int-de = de
-int-h1 = h1
-int-h2 = h2
-int-gf1 = gf1
-int-gf2 = gf2
+int-g1 = `g1`
+int-g2 = `g2`
+int-de = `de`
+int-h1 = `h1`
+int-h2 = `h2`
+int-gf1 = `gf1`
+int-gf2 = `gf2`
 [calibration]
 self-calibrate = false
 """
@@ -255,23 +255,23 @@ def check_photometric_selection(root, run):
 
     bare = CATALOG_SETTINGS.replace("n-r-bins = 7\nn-jack = 12", "n-r-bins = 1\nn-jack = 2")
     settings = bare.replace("inputs/shear.list", "inputs/photometry.list").replace(
-        "ext-zp = zp\n", """\
-ext-zp = zp
-ext-mag-stellar-locus = locus
-ext-mag-g = mag_g
-ext-mag-r = mag_r
-ext-mag-unused = unused
-ext-mag-err-g = magerr_g
-ext-mag-err-r = magerr_r
-ext-zp-err = zp_err
-ext-mash = mash
-ext-de = de
-ext-score = score
+        "ext-zp = `zp`\n", """\
+ext-zp = `zp`
+ext-mag-stellar-locus = `locus`
+ext-mag-g = `mag_g`
+ext-mag-r = `mag_r`
+ext-mag-unused = `unused`
+ext-mag-err-g = `magerr_g`
+ext-mag-err-r = `magerr_r`
+ext-zp-err = `zp_err`
+ext-mash = `mash`
+ext-de = `de`
+ext-score = `score`
 """).replace("[shear_columns]\n", """\
 [shear_columns]
-int-half_light_flux = half_light_flux
-int-half_light_area = half_light_area
-int-psf_FWHM = psf_fwhm
+int-half_light_flux = `half_light_flux`
+int-half_light_area = `half_light_area`
+int-psf_FWHM = `psf_fwhm`
 """) + """\
 [cut]
 cut-mag-g = [`ext-mag-g`, 18, 21]
@@ -320,11 +320,11 @@ cut-off-list = []
     assert measure("external-column-cuts", custom, 2) == (2 * repeats * 3, 2 * repeats * 2)
     measure("external-column-bad-range", custom.replace("[`ext-zp`, 0.79, null]", "[`ext-zp`, 0.9, 0.79]"), 2,
             error="lower limit exceeds upper limit")
-    measure("external-column-bad-name", custom.replace("ext-score = score", "ext-score = absent"), 2,
+    measure("external-column-bad-name", custom.replace("ext-score = `score`", "ext-score = `absent`"), 2,
             error="Missing shear header 'absent' for external_columns.ext-score")
 
     # A blank optional mapping is available only after a real header is supplied.
-    bare = bare.replace("ext-zp = zp\n", "ext-zp = zp\next-zp-err =\n")
+    bare = bare.replace("ext-zp = `zp`\n", "ext-zp = `zp`\next-zp-err =\n")
     for k in (0, -9999.0):
         assert measure(f"no-photo-z-error-{k}", bare, k) == (16 * 6 * 96, 16 * 6 * 96)
     measure("missing-photo-z-error", bare, 2, error="Missing or empty column mapping external_columns.ext-zp-err")

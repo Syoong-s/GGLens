@@ -65,13 +65,21 @@ For `id = 0`, numbering starts at `1` in each file and counts every data record,
 
 ## Shear columns
 
-Under `[shear_columns]`, map each `int-*` configuration key to the actual catalog header. For example, `int-g1 = FQ_G1` reads the column labeled `FQ_G1`. Use the exact configuration key, including its capitalization, in an expression. The header lookup itself ignores case. Rank 0 checks for duplicate labels and resolves every nonempty mapping in the first file. Leave a mapping blank to skip lookup and make its key unavailable to cuts. The literal `null` is invalid here. Additional `int-*` keys can map any other numeric column.
+Rank 0 resolves every nonempty mapping in `[shear_columns]` and `[external_columns]` against the first catalog. A selector can use a backtick-quoted header name, a one-based integer column number, or one of each separated by a comma in either order. Leave an unused mapping blank.
+
+| Mapping | Behavior |
+| --- | --- |
+| ``int-g1 = `FQ_G1` `` | Find the unique column labeled `FQ_G1`, ignoring case. A missing or ambiguous name raises an error. |
+| `int-g1 = 5` | Read column 5 after validating the position against the header width. |
+| ``int-g1 = `FQ_G1`, 5`` | Read column 5 after verifying that its header matches `FQ_G1`. Other columns can have the same name. |
+
+Use the exact `int-*` or `ext-*` configuration key, including its capitalization, in an expression. Additional keys can map any numeric column. Blank mappings cannot be referenced by active rules.
 
 Measurement requires `int-g1`, `int-g2`, `int-de`, `int-h1`, `int-h2`, `int-gf1`, and `int-gf2`. The stellar-bar cut also requires `int-half_light_flux`, `int-half_light_area`, and `int-psf_FWHM`. The reader parses row values only for columns used by measurement or enabled cuts. [Input formats](INPUTS.md#shear-catalogs)
 
 ### External columns
 
-Use `ext-<name> = header_name` under `[external_columns]`, such as `ext-zp = ZPHOT`. Rank 0 resolves nonempty names from the first catalog header, using the same case-insensitive lookup as `[shear_columns]`. Leave unused mappings blank. Put all ranges under `[cut]`.
+Use the same selectors under `[external_columns]`, such as ``ext-zp = `ZPHOT` ``. Put all ranges under `[cut]`.
 
 | Key | When required |
 | --- | --- |
@@ -81,7 +89,7 @@ Use `ext-<name> = header_name` under `[external_columns]`, such as `ext-zp = ZPH
 | `ext-expo-num` | Required for the per-exposure stellar-bar cut. |
 | `ext-ccd-num` | Required for a nonempty `ccd-cut`. |
 
-Additional keys such as `ext-expo-chi2 = Chi2` and `ext-mag-i = MAG_I` can supply data to cuts. To filter the magnitude example, use a rule under `[cut]` with the expression `ext-mag-i` enclosed in backticks and limits `10` and `30`.
+Additional keys such as ``ext-expo-chi2 = `Chi2` `` and ``ext-mag-i = `MAG_I` `` can supply data to cuts. To filter the magnitude example, use a rule under `[cut]` with the expression `ext-mag-i` enclosed in backticks and limits `10` and `30`.
 
 ## Source cuts
 

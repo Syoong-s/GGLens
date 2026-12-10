@@ -55,7 +55,7 @@ struct Config {
     std::string fit_plot = defaults::fit_plot, plot_title = defaults::plot_title;
     std::string posterior_plot, fd_plot;
     bcg::LensColumns lens_columns = defaults::lens_columns;
-    bcg::ShearColumns shear_columns; // Named int-* and ext-* mappings in the combined catalog.
+    bcg::ShearColumns shear_columns; // int-* and ext-* mappings in the combined catalog.
     bcg::Cuts cuts;
     bcg::ShearCalibration calibration = defaults::calibration;
     std::int64_t self_calibration_sources = 0;

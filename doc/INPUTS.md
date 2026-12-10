@@ -65,7 +65,7 @@ shear/tile_001.cat
 shear/tile_002.cat
 ```
 
-Each catalog starts with a whitespace-separated header, optionally beginning with `#`. Rank 0 resolves the layout from the first file. Names must be unique without regard to case, including the external columns in a combined catalog. Use the same layout in all input files. Rename duplicate names before combining catalogs.
+Each catalog starts with a whitespace-separated header, optionally beginning with `#`. Rank 0 resolves the layout from the first file. Use the same layout in all input files. When a name appears more than once, give the position explicitly for any mapping to one of those columns.
 
 The standard shear block contains these columns.
 
@@ -79,4 +79,4 @@ Supply source RA, Dec, and photo-z through `ext-ra`, `ext-dec`, and `ext-zp`. RA
 # ra dec zphot g1 g2 de h1 h2 gf1 gf2
 ```
 
-For that layout use `ext-ra = ra`, `ext-dec = dec`, and `ext-zp = zphot` under `[external_columns]`. Under `[shear_columns]`, map the seven required `int-*` measurement keys to their header names. The full example uses `EXT_RA`, `EXT_DEC`, and `ZPHOT` for the external fields in a combined catalog. Set the mappings to your catalog's actual names, leave unused mappings blank, and configure the matching ranges under `[cut]`. [Shear columns and cuts](CONFIGURATION.md#shear-columns)
+For that layout use ``ext-ra = `ra` ``, ``ext-dec = `dec` ``, and ``ext-zp = `zphot` `` under `[external_columns]`. Under `[shear_columns]`, map the seven required `int-*` measurement keys to their header names or one-based positions. The full example uses `EXT_RA`, `EXT_DEC`, and `ZPHOT` for the external fields in a combined catalog. Leave unused mappings blank and configure ranges under `[cut]`. [Shear columns and cuts](CONFIGURATION.md#shear-columns)

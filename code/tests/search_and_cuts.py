@@ -12,17 +12,17 @@ NAMES = ("poly_chi2 xc yc sigma nstar imax jmax half_light_flux half_light_area 
          "psf_FWHM SNR_F ra dec gf1 gf2 g1 g2 de h1 h2 cos2 sin2 parity").split()
 COLUMNS = """\
 [external_columns]
-ext-ra = ra
-ext-dec = dec
-ext-zp = zp
+ext-ra = `ra`
+ext-dec = `dec`
+ext-zp = `zp`
 [shear_columns]
-int-g1 = g1
-int-g2 = g2
-int-de = de
-int-h1 = h1
-int-h2 = h2
-int-gf1 = gf1
-int-gf2 = gf2
+int-g1 = `g1`
+int-g2 = `g2`
+int-de = `de`
+int-h1 = `h1`
+int-h2 = `h2`
+int-gf1 = `gf1`
+int-gf2 = `gf2`
 """
 SHEAR_HEADER = "# ra dec zp g1 g2 de h1 h2 gf1 gf2\n"
 
@@ -40,7 +40,7 @@ def check_example_coverage(code):
     actual = {f"{section}.{key}" for section in example for key in example[section]}
     assert {f"ext-{key}" for key in ("ra", "dec", "zp", "zp-err", "mag-stellar-locus",
                                     "expo-num", "ccd-num", "expo-chi2")} <= set(example["external_columns"])
-    assert list(example["shear_columns"].items()) == [(f"int-{name}", name) for name in NAMES]
+    assert list(example["shear_columns"].items()) == [(f"int-{name}", f"`{name}`") for name in NAMES]
     fixed = {key for key in actual if not key.startswith(("external_columns.ext-", "shear_columns.int-", "cut.cut-"))}
     assert fixed == supported, (supported - fixed, fixed - supported)
 
@@ -88,8 +88,9 @@ def main():
         run("[run]\nstage = fit\n", stage="fit")
         run("[cuts]\nmax-dup = 5\n", error="Unknown section cuts")
         run("[external_columns]\nra = 5\n", error="Unknown setting external_columns.ra")
-        for old_value in ("[1, , ]", "1", "-1", "[]", "null", "-9999.0"):
-            run(f"[external_columns]\next-ra = {old_value}\n",
+        for bad in ("[1, , ]", "ra", "0", "-1", "1.0", "null", "`ra", "``",
+                    "`ra`, `dec`", "1, 2", "`ra`,", ", 1", "`ra` 1", "`ra`, 1, 2", '"`ra`"'):
+            run(f"[external_columns]\next-ra = {bad}\n",
                 error="Invalid value for external_columns.ext-ra")
 
         example = (code / "esd.example.ini").read_text()
@@ -118,18 +119,37 @@ def main():
         unused = root / "unused.dat"
         unused.write_text(SHEAR_HEADER.rstrip() + " snr_f nstar imax jmax ccd\n"
                           "1 0 0.9 0.01 0.02 1 0 0 0 0 unused unused unused unused unused\n")
-        assert run(COLUMNS + "int-nstar = nstar\n", unused)["rows"] == [1, 0]
-        run(COLUMNS.replace("ext-ra = ra", "ext-ra = missing_ra"), unused,
+        assert run(COLUMNS + "int-nstar = `nstar`\n", unused)["rows"] == [1, 0]
+        run(COLUMNS.replace("ext-ra = `ra`", "ext-ra = `missing_ra`"), unused,
             error="Missing shear header 'missing_ra' for external_columns.ext-ra")
-        run(COLUMNS + "int-nstar = nstar\n", catalog, error="Missing shear header 'nstar' for shear_columns.int-nstar")
-        run(COLUMNS + "int-nstar = null\n", catalog, error="expected a shear header name or an empty mapping")
+        run(COLUMNS + "int-nstar = `nstar`\n", catalog, error="Missing shear header 'nstar' for shear_columns.int-nstar")
+        run(COLUMNS + "int-nstar = null\n", catalog, error="Invalid value for shear_columns.int-nstar")
         missing = root / "missing.dat"
         missing.write_text(SHEAR_HEADER.replace(" gf2", ""))
         run(COLUMNS, missing, error="Missing shear header 'gf2'")
         duplicate = root / "duplicate.dat"
-        duplicate.write_text(SHEAR_HEADER.rstrip() + " RA\n" + groups[0].rstrip() + " 1\n")
-        run(COLUMNS, duplicate, ranks=3, error="at columns 1 and 11")
+        duplicate.write_text(SHEAR_HEADER.rstrip() + " RA 123 tag,score unused UNUSED\n"
+                             "2 0 0.9 0.01 0.02 1 0 0 0 0 1 12 13 a b\n")
+        run(COLUMNS, duplicate, ranks=3, error="at columns 1, 11")
         assert run(COLUMNS, catalog, duplicate, ranks=3)["rows"] == [113, 0]
+        extra = "ext-number-name = `123`\next-comma-name = `tag,score`, 13\n"
+        select = """\
+[cut]
+cut-ra = [`ext-ra`, 1, 1]
+cut-number = [`ext-number-name`, 12, 12]
+cut-tag = [`ext-comma-name`, 13, 13]
+"""
+        for ra in ("11", "`ra`, 11", "11, `RA`"):
+            settings = COLUMNS.replace("ext-ra = `ra`\n", f"ext-ra = {ra}\n" + extra)
+            settings = settings.replace("int-g1 = `g1`\n", "int-g1 = 4\n")
+            settings = settings.replace("int-g2 = `g2`\n", "int-g2 = `g2`, 5\n")
+            assert run(settings + select, duplicate, ranks=3)["rows"] == [1, 0]
+        # Repeated labels unreferenced by name do not affect a unique label lookup.
+        assert run(COLUMNS.replace("ext-ra = `ra`", "ext-ra = 11"), duplicate)["rows"] == [1, 0]
+        run(COLUMNS.replace("ext-ra = `ra`", "ext-ra = `ra`, 2"), duplicate,
+            error="column 2 is 'dec', expected 'ra'")
+        run(COLUMNS.replace("ext-ra = `ra`", "ext-ra = 16"), duplicate,
+            error="header has 15 columns")
 
         # A group reader buffers the first row until it can inspect the next row.
         # Delivery before a second-row parse error proves the direct reader ran.
@@ -152,11 +172,11 @@ def main():
                           "".join(f"{i} 0 .9 .02 .03 1 0 0 .002 0 {flux} {area} {snr}\n"
                                   for i, (flux, area, snr) in enumerate(
                                       [(20, 4, 8), (40, 4, 7), (20, 0, 9), (18, 4, 8)], 1)))
-        mapped_settings = (COLUMNS.replace("int-g1 = g1", "int-g1 = FQ_G1")
-                           + "int-flux = Flux\nint-area = Area\nint-SNR_F = SNR\nint-absent =\n")
+        mapped_settings = (COLUMNS.replace("int-g1 = `g1`", "int-g1 = `FQ_G1`")
+                           + "int-flux = `Flux`\nint-area = `Area`\nint-SNR_F = `SNR`\nint-absent =\n")
         assert run(mapped_settings, mapped)["rows"] == [4, 0]
         assert run(mapped_settings + "[calibration]\ngf-lim = 0.0015\n", mapped)["rows"] == [0, 0]
-        ccd = mapped_settings.replace("[external_columns]\n", "[external_columns]\next-ccd-num = SNR\n")
+        ccd = mapped_settings.replace("[external_columns]\n", "[external_columns]\next-ccd-num = `SNR`\n")
         assert run(ccd + "[cut]\nccd-cut = [8]\n", mapped)["rows"] == [2, 0]
         both = mapped_settings + """\
 [cut]

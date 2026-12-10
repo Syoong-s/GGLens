@@ -26,9 +26,9 @@ namespace {
 // Function: parse_ini_value
 // Method: Strip inline comments outside quoted strings and expression column names.
 // ==========================================
-std::string parse_ini_value(const std::string &input) {
+std::string parse_ini_value(const std::string &input, bool strip_quotes) {
     const std::string value = bcg::trim(input);
-    if (!value.empty() && (value.front() == '"' || value.front() == '\'')) {
+    if (strip_quotes && !value.empty() && (value.front() == '"' || value.front() == '\'')) {
         // A closing quote is followed only by whitespace or an inline comment.
         for (auto end = value.find(value.front(), 1); end != std::string::npos;
              end = value.find(value.front(), end + 1)) {
@@ -114,20 +114,42 @@ std::vector<int> parse_ccd_cut(const std::string &value) {
 }
 
 // ==========================================
-// Function: validate_column_name
-// Method: Check a header mapping and reject retired positional external settings.
+// Function: parse_column_mapping
+// Method: Decode a backtick-quoted name, a one-based position, or one of each.
 // ==========================================
-void validate_column_name(const std::string &value, bool external) {
-    if (value.empty()) return;
-    bool positional = false;
-    if (external) {
-        const char *start = value.c_str();
-        char *end = nullptr;
-        std::strtod(start, &end);
-        positional = value.front() == '[' || (end != start && *end == '\0');
+bcg::ShearColumnMapping parse_column_mapping(const std::string &value) {
+    bcg::ShearColumnMapping mapping;
+    if (value.empty()) return mapping;
+    for (std::size_t start = 0;;) {
+        start = value.find_first_not_of(" \t\r\n", start);
+        if (start == std::string::npos) throw std::invalid_argument("missing column selector after comma");
+        const bool named = value[start] == '`';
+        std::size_t search_from = start;
+        if (named) {
+            const auto closing = value.find('`', start + 1);
+            if (closing == std::string::npos) throw std::invalid_argument("unclosed backtick-quoted header name");
+            search_from = closing + 1;
+        }
+        const auto comma = value.find(',', search_from);
+        const auto item = bcg::trim(value.substr(start, comma - start));
+        if (named) {
+            if (item.size() < 3 || item.size() != search_from - start)
+                throw std::invalid_argument("expected a nonempty backtick-quoted header name");
+            if (!mapping.name.empty()) throw std::invalid_argument("repeated header name selector");
+            mapping.name = item.substr(1, item.size() - 2);
+            if (mapping.name.find_first_of(" \t\r\n") != std::string::npos)
+                throw std::invalid_argument("header names cannot contain whitespace");
+        } else {
+            if (item.empty() || item.find_first_not_of("0123456789") != std::string::npos)
+                throw std::invalid_argument("expected a backtick-quoted header name or one-based column number");
+            if (mapping.position) throw std::invalid_argument("repeated column number selector");
+            const auto position = parse_number<int>(item);
+            if (position == 0) throw std::invalid_argument("column number must be at least 1");
+            mapping.position = position;
+        }
+        if (comma == std::string::npos) return mapping;
+        start = comma + 1;
     }
-    if (positional || value == "null" || value.find_first_of(" \t\r\n") != std::string::npos)
-        throw std::invalid_argument("expected a shear header name or an empty mapping");
 }
 
 // ==========================================
@@ -266,11 +288,10 @@ void apply_ini(Config &c, const std::string &text) {
         const bool expression = section == "cut" && name.size() > 4 && name.compare(0, 4, "cut-") == 0;
         if (found == settings.end() && !shear && !external && !expression) throw error("Unknown setting " + key);
         if (!seen.insert(key).second) throw error("Repeated setting " + key);
-        const auto value = parse_ini_value(line.substr(equal + 1));
+        const auto value = parse_ini_value(line.substr(equal + 1), !(shear || external));
         try {
             if (shear || external) {
-                validate_column_name(value, external);
-                c.shear_columns.emplace(name, value);
+                c.shear_columns.emplace(name, parse_column_mapping(value));
                 continue;
             }
             if (expression) {

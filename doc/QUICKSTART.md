@@ -19,18 +19,18 @@ output = ESD_results.dat
 center = bcg
 
 [external_columns]
-ext-ra = ra
-ext-dec = dec
-ext-zp = zphot
+ext-ra = `ra`
+ext-dec = `dec`
+ext-zp = `zphot`
 
 [shear_columns]
-int-g1 = g1
-int-g2 = g2
-int-de = de
-int-h1 = h1
-int-h2 = h2
-int-gf1 = gf1
-int-gf2 = gf2
+int-g1 = `g1`
+int-g2 = `g2`
+int-de = `de`
+int-h1 = `h1`
+int-h2 = `h2`
+int-gf1 = `gf1`
+int-gf2 = `gf2`
 ```
 
 Omitted settings use their defaults. For a different lens layout, set positions in `[group_columns]`, `[galaxy_columns]`, and `[member_columns]`. The default group sample has redshifts from `0.3` up to but excluding `0.4` and catalog log masses from `13.0` up to but excluding `14.2`. Set `z-min`, `z-max`, `logm-min`, and `logm-max` in `[measurement]` to choose another sample. Set `[calibration] fd-corrected = true` if field distortion was already removed from the input shear values. [Lens column settings](CONFIGURATION.md#group-galaxy-and-member-columns)

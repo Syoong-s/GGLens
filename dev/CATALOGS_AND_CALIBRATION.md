@@ -16,7 +16,7 @@ The `DR9_LENSES_V3` cache key includes the resolved positions, text formats, and
 
 ## Source schema and cuts
 
-Rank 0 checks the first shear header for duplicate names and resolves nonempty `int-*` and `ext-*` mappings by name. The first file defines the column width and order for the run. Readers skip their headers and use the broadcast mapping. Non-finite parsed values or those with absolute value above `1e300` cause the row to be dropped. Malformed numeric values in used columns raise an error.
+Rank 0 resolves nonempty `int-*` and `ext-*` mappings against the first shear header. It preserves all physical positions and reports ambiguous names only for name-only selectors. If a selector has both a name and a position, it checks the label at that position. The first file defines the column width and order for the run. Readers skip their headers and use the broadcast mapping. Non-finite parsed values or those with absolute value above `1e300` cause the row to be dropped. Malformed numeric values in used columns raise an error.
 
 Each source file is assigned by list position modulo the number of source workers. Rank 0 joins the source read for a single-rank run. With `max-dup` enabled, the duplicate cut compares consecutive RA and Dec against the start of their current group to a tolerance of `1e-7` degree. Groups over the limit are dropped before per-row cuts. Duplicate grouping ends at each file boundary. By default the reader sends rows directly to selection without allocating a duplicate-group buffer.
 
