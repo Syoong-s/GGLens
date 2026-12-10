@@ -289,6 +289,10 @@ def remove_generation(directory, names):
     directory.rmdir()
 
 
+# ==========================================
+# Function: save_fit
+# Method: Store chain data, curve draws, and fit settings in one verified archive.
+# ==========================================
 def save_fit(archive, samples, diagnostics, curves, context):
     archive = Path(archive).absolute()
     weight = context["jackknife_weight"]
@@ -300,9 +304,12 @@ def save_fit(archive, samples, diagnostics, curves, context):
     shape = samples.shape[:-1]
     source_id, burn, seed = (context[key] for key in ("measurement_id", "burn_in", "seed"))
     source = os.path.relpath(context["measurement_path"], archive.parent)
+    metadata = {"reduced_shear": context.get("reduced_shear", {"order": 0})}
+    for key in ("hartlap", "jackknife_max_failed"):
+        if key in context:
+            metadata[key] = context[key]
     chain = ChainArchive(b"", source_id, source, context["title"], shape, burn, seed, mask,
-                         diagnostics, states, weight,
-                         {"reduced_shear": context.get("reduced_shear", {"order": 0})})
+                         diagnostics, states, weight, metadata)
     expected_components = 3 if chain.metadata["reduced_shear"]["order"] else 2
     if curves.components.shape[0] != expected_components:
         raise ValueError("ESD curve components do not match the saved reduced-shear mode")

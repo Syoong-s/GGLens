@@ -92,10 +92,11 @@ class HaloModel:
 class FitProblem:
     # ==========================================
     # Function: __init__
-    # Method: Factor the full covariance once, and precompute the observed-radius model.
+    # Method: Factor the full covariance and apply Hartlap scaling to the likelihood whitener.
     # ==========================================
     def __init__(self, radius, measured, cov, stellar_mass, omega_m, corr_bytes,
-                 response=None, response_noise=None, reduced_shear_order=0, max_kappa=0.2, max_tail=0.001):
+                 response=None, response_noise=None, reduced_shear_order=0, max_kappa=0.2, max_tail=0.001,
+                 hartlap_factor=1.0):
         self.r = np.asarray(radius)
         self.y = np.asarray(measured)
         self.cov = np.asarray(cov).reshape((self.r.size, self.r.size))
@@ -103,7 +104,9 @@ class FitProblem:
             cholesky = np.linalg.cholesky(self.cov)
         except np.linalg.LinAlgError as exc:
             raise ValueError("The tangential jackknife covariance is not positive definite") from exc
-        self.whitener = solve_triangular(cholesky, np.eye(self.r.size), lower=True)
+        if not 0 < hartlap_factor <= 1:
+            raise ValueError("Hartlap factor must be in (0, 1]")
+        self.whitener = np.sqrt(hartlap_factor) * solve_triangular(cholesky, np.eye(self.r.size), lower=True)
         correlation = np.frombuffer(corr_bytes, dtype=np.float64).reshape(-1, 2)
         if reduced_shear_order not in (0, 1, 2) or not 0 < max_kappa <= 0.3 or not 0 < max_tail <= 0.01:
             raise ValueError("Invalid reduced-shear expansion order or weak-domain limits")

@@ -9,6 +9,10 @@
 namespace bcg {
 constexpr double pi = 3.1415926535897932384626433832795;
 constexpr double deg = pi / 180.0;
+// c^2/(4 pi G) in M_sun/Mpc from the IAU 2015 nominal solar GM and IAU 2012 AU.
+constexpr double sigma_crit_prefactor = 1.6629165402e18;
+// c/H0 in h^-1 Mpc for H0 = 100 h km/s/Mpc, using the exact SI speed of light.
+constexpr double c_over_h0_mpc = 2997.92458;
 
 // ==========================================
 // Function: sky_xyz
@@ -39,7 +43,7 @@ public:
         : omega_m_(omega_m), h_(h), dz_(zmax / (n - 1)), chi_(n, 0.0) {
         for (int i = 1; i < n; ++i) {
             const double a = (i - 1) * dz_, b = i * dz_;
-            chi_[i] = chi_[i - 1] + 2998.0 * dz_ *
+            chi_[i] = chi_[i - 1] + c_over_h0_mpc * dz_ *
                 (inv_E(a) + 4.0 * inv_E((a + b) * 0.5) + inv_E(b)) / 6.0;
         }
     }
@@ -63,8 +67,8 @@ public:
         const int i = std::min(static_cast<int>(z / dz_), static_cast<int>(chi_.size()) - 2);
         const double t = (z - i * dz_) / dz_;
         const double y0 = chi_[i], y1 = chi_[i + 1];
-        const double m0 = 2998.0 * inv_E(i * dz_);
-        const double m1 = 2998.0 * inv_E((i + 1) * dz_);
+        const double m0 = c_over_h0_mpc * inv_E(i * dz_);
+        const double m1 = c_over_h0_mpc * inv_E((i + 1) * dz_);
         return (2*t*t*t - 3*t*t + 1)*y0 + (t*t*t - 2*t*t + t)*dz_*m0 +
                (-2*t*t*t + 3*t*t)*y1 + (t*t*t - t*t)*dz_*m1;
     }
@@ -75,7 +79,7 @@ public:
     // ==========================================
     static double beta(double zl, double zs, double chil, double chis) {
         if (zs <= zl || chis <= chil || chil <= 0) return 0;
-        return 1e12 * chil * (chis - chil) * (1.0 + zl) / (1.661e18 * chis);
+        return 1e12 * chil * (chis - chil) * (1.0 + zl) / (sigma_crit_prefactor * chis);
     }
 };
 

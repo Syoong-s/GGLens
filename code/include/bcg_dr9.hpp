@@ -5,6 +5,7 @@ namespace bcg {
 enum class Center { bcg, lwc, nwc };
 enum class CatalogDelimiter : char { whitespace = '\0', comma = ',', tab = '\t' };
 enum class MassFormat { log10, linear };
+enum class StellarMassUnit { h2_msun, h1_msun, msun };
 
 struct CatalogTextFormat {
     CatalogDelimiter delimiter = CatalogDelimiter::whitespace;
@@ -19,6 +20,7 @@ struct GalaxyColumns {
     int id, ra, dec, luminosity, stellar_mass, photometry_select;
     CatalogTextFormat text;
     MassFormat mass_format = MassFormat::log10;
+    StellarMassUnit stellar_mass_unit = StellarMassUnit::h2_msun;
 };
 struct MemberColumns {
     int galaxy_id, group_id, brightest;
@@ -53,6 +55,19 @@ inline Center parse_center(std::string name) {
     for (const auto center : {Center::bcg, Center::lwc, Center::nwc})
         if (name == center_name(center)) return center;
     throw std::invalid_argument("center must be bcg, lwc or nwc");
+}
+
+// ==========================================
+// Function: stellar_mass_unit_name
+// Method: Use the INI spelling in logs and validation.
+// ==========================================
+constexpr const char *stellar_mass_unit_name(StellarMassUnit unit) {
+    switch (unit) {
+        case StellarMassUnit::h2_msun: return "h2_msun";
+        case StellarMassUnit::h1_msun: return "h1_msun";
+        case StellarMassUnit::msun: return "msun";
+    }
+    throw std::logic_error("Unknown stellar mass unit");
 }
 
 std::vector<CatalogTriple> read_group_manifest(const std::string &path);

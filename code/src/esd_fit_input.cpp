@@ -69,23 +69,73 @@ void require_reduced_shear_responses(const Measurement &measurement, const std::
     throw std::runtime_error(message.str());
 }
 
-FitInput from_measurement(Measurement &measurement, const path &source, JackknifeWeight weight, bool diagonal_only) {
+// ==========================================
+// Function: from_measurement
+// Method: Rebuild fitted bins and tolerance diagnostics from the saved replicas.
+// ==========================================
+FitInput from_measurement(Measurement &measurement, const path &source, JackknifeWeight weight,
+                          int max_failed, bool diagonal_only) {
     measurement.weight = weight;
     auto &bins = measurement.bins;
-    const auto covariance = jackknife_covariance(bins, measurement.metadata.sample.regions, weight, diagonal_only);
+    const auto covariance = jackknife_covariance(bins, measurement.metadata.sample.regions, weight,
+                                                  max_failed, diagonal_only);
     FitInput input;
     input.metadata = measurement.metadata;
     input.bins = covariance.fit_bins;
+    input.hartlap_regions = covariance.min_valid_regions;
+    std::ostringstream failed;
     for (const int i : input.bins) {
         input.radius.push_back(bins[i].effective);
         input.measured.push_back(bins[i].measured);
         for (const int j : input.bins)
             input.covariance.push_back(covariance.matrix[i * bins.size() + j]);
+        const auto &regions = covariance.failed_regions[i];
+        if (!regions.empty()) {
+            if (failed.tellp() > 0) failed << "; ";
+            failed << "bin " << i+1 << " (" << regions.size() << " failed, regions " << regions.front()+1;
+            for (std::size_t j = 1; j < regions.size(); ++j) failed << ',' << regions[j]+1;
+            failed << ')';
+        }
     }
     input.weight = weight;
+    input.jackknife_max_failed = max_failed;
+    input.jackknife_failed_summary = failed.str();
     input.measurement_id = measurement.id;
     input.measurement_path = source.string();
     return input;
+}
+
+// ==========================================
+// Function: report_pair_neff
+// Method: Compute the Kish effective count from each fitted bin's valid pair weights.
+// ==========================================
+double report_pair_neff(const FitInput &input, const std::vector<Result> &bins) {
+    std::vector<double> effective_regions;
+    for (const int i : input.bins) {
+        const auto &bin = bins[i];
+        double total = 0, squares = 0;
+        for (std::size_t r = 0; r < bin.removed_pairs.size(); ++r) {
+            if (!std::isfinite(bin.tangential_replicas[r])) continue;
+            const double pairs = bin.removed_pairs[r];
+            total += pairs;
+            squares += pairs * pairs;
+        }
+        effective_regions.push_back(total * total / squares);
+    }
+    std::sort(effective_regions.begin(), effective_regions.end());
+    const double minimum = effective_regions.front();
+    const auto n = effective_regions.size();
+    const double median = (effective_regions[(n-1)/2] + effective_regions[n/2]) / 2.0;
+    const double required = n + 2.0;
+    std::cout << "Pair-weighted Jackknife Kish N_eff (min/median)=" << minimum << '/' << median
+              << ", reference Hartlap factor=";
+    if (minimum > required) std::cout << (minimum - required) / (minimum - 1.0);
+    else std::cout << "unavailable (min N_eff <= fitted bins + 2)";
+    std::cout << std::endl;
+    if (minimum < 0.7 * input.hartlap_regions)
+        std::cout << "Warning: min Kish N_eff is below 70% of valid Jackknife regions. "
+                     "Consider increasing measurement.n-jack." << std::endl;
+    return minimum;
 }
 
 void protect_measurement_file(const path &source, const Config &cfg) {
@@ -183,6 +233,10 @@ FdPlot load_fd_plot(const path &snapshot, const Measurement &measurement, const 
 }
 } // namespace
 
+// ==========================================
+// Function: load_fit_input
+// Method: Read saved measurements and build the covariance and response diagnostics for fitting.
+// ==========================================
 FitInput load_fit_input(const Config &cfg) {
     const auto &requested = cfg.stage == Stage::fit && !cfg.fit_input_path.empty()
         ? cfg.fit_input_path : cfg.measurement_output;
@@ -190,8 +244,14 @@ FitInput load_fit_input(const Config &cfg) {
     std::cout << "Reading ESD fit input: " << source.string() << std::endl;
     auto measurement = read_measurement(source);
     const auto weight = cfg.jackknife_weight.value_or(measurement.weight);
-    std::cout << "Jackknife covariance weighting: " << weight_name(weight) << std::endl;
-    auto input = from_measurement(measurement, source, weight, false);
+    std::cout << "Jackknife covariance weighting: " << weight_name(weight)
+              << ", max failed replicas per bin=" << cfg.jackknife_max_failed << std::endl;
+    auto input = from_measurement(measurement, source, weight, cfg.jackknife_max_failed, false);
+    if (!input.jackknife_failed_summary.empty())
+        std::cout << "Tolerated Jackknife failures: " << input.jackknife_failed_summary << std::endl;
+    input.hartlap_correction = cfg.hartlap_correction;
+    if (input.hartlap_correction && weight == JackknifeWeight::pair && !input.bins.empty())
+        input.pair_min_neff = report_pair_neff(input, measurement.bins);
     input.reduced_shear_order = cfg.reduced_shear_order;
     input.reduced_shear_max_kappa = cfg.reduced_shear_max_kappa;
     input.reduced_shear_max_tail = cfg.reduced_shear_max_tail;
@@ -201,8 +261,10 @@ FitInput load_fit_input(const Config &cfg) {
             const auto &bin = measurement.bins[i];
             const auto &r = bin.reduced_shear;
             input.reduced_shear_response.insert(input.reduced_shear_response.end(), {r.beta1, r.beta2, r.beta_max});
-            const auto first = jackknife_contributions(r.beta1, r.beta1_replicas, bin, weight);
-            const auto second = jackknife_contributions(r.beta2, r.beta2_replicas, bin, weight);
+            const auto first = jackknife_contributions(r.beta1, r.beta1_replicas, bin, weight,
+                                                       cfg.jackknife_max_failed).values;
+            const auto second = jackknife_contributions(r.beta2, r.beta2_replicas, bin, weight,
+                                                        cfg.jackknife_max_failed).values;
             const auto nan = std::numeric_limits<double>::quiet_NaN();
             if (first.empty() || second.empty()) {
                 input.reduced_shear_noise.insert(input.reduced_shear_noise.end(), {nan, nan, nan});
@@ -222,8 +284,12 @@ FitInput load_fit_input(const Config &cfg) {
     return input;
 }
 
+// ==========================================
+// Function: load_pull_input
+// Method: Restore the fit's selection and diagonal errors for export.
+// ==========================================
 PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
-                          JackknifeWeight weight) {
+                          JackknifeWeight weight, int max_failed) {
     const auto &requested = cfg.stage == Stage::pull && !cfg.fit_input_path.empty()
         ? cfg.fit_input_path : saved_measurement;
     const auto source = bcg::fs::weakly_canonical(bcg::fs::absolute(requested));
@@ -232,7 +298,7 @@ PullInput load_pull_input(const Config &cfg, const std::string &saved_measuremen
     auto measurement = read_measurement(source);
     if (measurement.id != measurement_id)
         throw std::runtime_error("Fit was made from a different measurement snapshot");
-    auto fit = from_measurement(measurement, source, weight, true);
+    auto fit = from_measurement(measurement, source, weight, max_failed, true);
     validate_fit_input(fit, true);
     if (cfg.stage == Stage::pull) print_measurement_summary(measurement);
     return {std::move(fit), format_esd_table(measurement, source.filename().string()),

@@ -204,6 +204,10 @@ def render_posterior(samples, weights, path):
     save_figure(fig, path, 180)
 
 
+# ==========================================
+# Function: open_saved_fit
+# Method: Read the archive and recover the settings that affect bin selection.
+# ==========================================
 def open_saved_fit(archive):
     from esd_archive import load_fit
 
@@ -211,9 +215,14 @@ def open_saved_fit(archive):
         raise FileNotFoundError(f"No completed fit archive at {archive}")
     fit = load_fit(archive)
     chain, _ = fit
-    return fit, chain.measurement_path, chain.measurement_id, chain.jackknife_weight
+    max_failed = chain.metadata.get("jackknife_max_failed", 0)
+    return fit, chain.measurement_path, chain.measurement_id, chain.jackknife_weight, max_failed
 
 
+# ==========================================
+# Function: publish_saved_fit
+# Method: Export the fitted model with the original measurement errors and fit metadata.
+# ==========================================
 def publish_saved_fit(saved, paths, radii, measured, covariance, context, table):
     from esd_archive import lock_directory
     from esd_profiles import plot_profiles, split_one_halo
@@ -241,6 +250,15 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
         annotation = (f"# fit_reduced_shear_order={rs['order']} "
                       f"max_kappa={rs.get('max_kappa', 'none')} "
                       f"max_tail={rs.get('max_tail', 'none')}\n")
+        hartlap = chain.metadata.get("hartlap", {})
+        annotation += (f"# fit_hartlap={str(hartlap.get('enabled', False)).lower()} "
+                       f"factor={hartlap.get('factor', 1.0):.17g} "
+                       f"regions_used={hartlap.get('regions_used', 'none')} "
+                       f"n_bins={hartlap.get('n_bins', len(radii))} "
+                       f"pair_min_neff={hartlap.get('pair_min_neff') or 'none'}\n")
+        failed_summary = context.get("jackknife_failed_summary") or "none"
+        annotation += (f"# jackknife_max_failed={chain.metadata.get('jackknife_max_failed', 0)} "
+                       f"tolerated_bins={failed_summary}\n")
         staged["table"].write_bytes(table+annotation.encode("utf-8"))
         render_fit(radii, measured, covariance, profiles, chi2, dof, staged["esd"], title)
         render_posterior(chain.states[:5], chain.weights, staged["posterior"])

@@ -30,7 +30,7 @@ struct Lens {
     double ra = 0, dec = 0, z = 0, log_mh = 0;
     int catalog_id = 0; // Numbered block in the group input list.
     std::int64_t galaxy_id = -1;
-    double stellar_mass = 0; // Linear physical M_sun.
+    double stellar_mass = 0; // Linear catalog value in galaxy_columns.stellar-mass-unit.
     int photometry_select = 0;
 };
 static_assert(std::is_trivially_copyable<Lens>::value, "MPI Lens broadcast requires POD");

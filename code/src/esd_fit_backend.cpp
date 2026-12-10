@@ -148,11 +148,11 @@ void FitBackend::setup(const FitInput &input, const std::vector<double> &corr) {
     const auto data = packed(corr);
     const auto response = as_list(input.reduced_shear_response);
     const auto response_noise = as_list(input.reduced_shear_noise);
-    runtime_->problem = checked(PyObject_CallMethod(runtime_->module.get(), "FitProblem", "OOOddOOOidd",
+    runtime_->problem = checked(PyObject_CallMethod(runtime_->module.get(), "FitProblem", "OOOddOOOiddd",
                                radius.get(), measured.get(), covariance.get(),
                                input.metadata.sample.stellar_mass, input.metadata.cosmology.omega_m, data.get(),
                                response.get(), response_noise.get(), input.reduced_shear_order,
-                               input.reduced_shear_max_kappa, input.reduced_shear_max_tail));
+                               input.reduced_shear_max_kappa, input.reduced_shear_max_tail, input.hartlap_factor));
 }
 
 // ==========================================
@@ -177,16 +177,27 @@ void FitBackend::finish(const FitChain &chain, const Config &cfg, const FitInput
                                             cfg.fit_steps - cfg.fit_burn, cfg.fit_walkers));
     const auto source = checked(PyUnicode_DecodeFSDefault(input.measurement_path.c_str()));
     const auto archive = checked(PyUnicode_DecodeFSDefault(cfg.fit_archive.c_str()));
-    const auto context = checked(Py_BuildValue("{s:K,s:O,s:i,s:i,s:i,s:s,s:i}",
+    const auto neff = input.pair_min_neff ? checked(PyFloat_FromDouble(*input.pair_min_neff))
+                                         : Object(nullptr, &Py_DecRef);
+    const auto hartlap = checked(Py_BuildValue("{s:O,s:d,s:i,s:i,s:O}",
+        "enabled", input.hartlap_correction ? Py_True : Py_False, "factor", input.hartlap_factor,
+        "regions_used", input.hartlap_regions, "n_bins", static_cast<int>(input.bins.size()),
+        "pair_min_neff", neff ? neff.get() : Py_None));
+    const auto context = checked(Py_BuildValue("{s:K,s:O,s:i,s:i,s:i,s:s,s:i,s:i,s:O}",
         "measurement_id", static_cast<unsigned long long>(input.measurement_id),
         "measurement_path", source.get(), "burn_in", cfg.fit_burn,
         "profile_draws", cfg.fit_profile_draws, "seed", cfg.fit_seed, "title", cfg.plot_title.c_str(),
-        "jackknife_weight", static_cast<int>(input.weight)));
+        "jackknife_weight", static_cast<int>(input.weight), "jackknife_max_failed", input.jackknife_max_failed,
+        "hartlap", hartlap.get()));
     checked(PyObject_CallMethod(runtime_->module.get(), "finish_fit", "OOOOOO",
                                runtime_->problem.get(), samples.get(), stats.get(),
                                shape.get(), archive.get(), context.get()));
 }
 
+// ==========================================
+// Function: pull
+// Method: Rebuild the archived fit's plot inputs and publish the final products.
+// ==========================================
 void FitBackend::pull(const Config &cfg) {
     const auto plot = load_module("esd_plot", esd_plot_source);
     const auto archive = checked(PyUnicode_DecodeFSDefault(cfg.fit_archive.c_str()));
@@ -194,8 +205,12 @@ void FitBackend::pull(const Config &cfg) {
     const auto source = checked(PyUnicode_EncodeFSDefault(PyTuple_GetItem(opened.get(), 1)));
     const auto measurement_id = PyLong_AsUnsignedLongLong(PyTuple_GetItem(opened.get(), 2));
     const auto weight = static_cast<JackknifeWeight>(PyLong_AsLong(PyTuple_GetItem(opened.get(), 3)));
+    const auto max_failed = PyLong_AsLong(PyTuple_GetItem(opened.get(), 4));
     if (PyErr_Occurred()) checked(nullptr);
-    const auto data = load_pull_input(cfg, PyBytes_AS_STRING(source.get()), measurement_id, weight);
+    if (max_failed < 0 || max_failed > std::numeric_limits<int>::max())
+        throw std::runtime_error("Invalid fit archive jackknife_max_failed");
+    const auto data = load_pull_input(cfg, PyBytes_AS_STRING(source.get()), measurement_id, weight,
+                                      static_cast<int>(max_failed));
     const auto &input = data.fit;
     const auto radius = as_list(input.radius);
     const auto measured = as_list(input.measured);
@@ -206,9 +221,10 @@ void FitBackend::pull(const Config &cfg) {
     const auto export_posterior = checked(PyUnicode_DecodeFSDefault(cfg.posterior_plot.c_str()));
     const auto paths = checked(Py_BuildValue("{s:O,s:O,s:O}", "table", export_table.get(),
                                            "esd", export_esd.get(), "posterior", export_posterior.get()));
-    const auto context = checked(Py_BuildValue("{s:s,s:s,s:d,s:d}", "title", cfg.plot_title.c_str(),
+    const auto context = checked(Py_BuildValue("{s:s,s:s,s:d,s:d,s:s}", "title", cfg.plot_title.c_str(),
         "center", bcg::center_name(input.metadata.center), "stellar_mass", input.metadata.sample.stellar_mass,
-        "omega_m", input.metadata.cosmology.omega_m));
+        "omega_m", input.metadata.cosmology.omega_m,
+        "jackknife_failed_summary", input.jackknife_failed_summary.c_str()));
     const auto &fd = data.fd;
     if (!fd.output.empty()) {
         const auto first = as_list(fd.points[0]), second = as_list(fd.points[1]);

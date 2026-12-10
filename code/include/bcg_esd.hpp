@@ -36,6 +36,7 @@ struct Config {
     int n_r_bins = defaults::n_r_bins, n_jack = defaults::n_jack, pdf_bins = defaults::pdf_bins;
     double pdf_search_scale = defaults::pdf_search_scale;
     std::optional<JackknifeWeight> jackknife_weight;
+    int jackknife_max_failed = defaults::jackknife_max_failed;
     int memory_mib = defaults::memory_mib;
     bool fd_corrected = defaults::fd_corrected, self_calibrate = defaults::self_calibrate;
     bool reduced_shear_response = true;
@@ -46,6 +47,7 @@ struct Config {
     int fit_walkers = defaults::fit_walkers, fit_steps = defaults::fit_steps, fit_burn = defaults::fit_burn;
     int fit_ensembles = defaults::fit_ensembles, fit_seed = defaults::fit_seed;
     int fit_profile_draws = defaults::fit_profile_draws;
+    bool hartlap_correction = defaults::hartlap_correction;
     int reduced_shear_order = 2; // 0: historical shear model; 1/2: convergence expansion.
     double reduced_shear_max_kappa = 0.2; // Explicit centered-reference weak-domain prior.
     double reduced_shear_max_tail = 0.001; // Offset-prior probability bound for kappa > 0.5.
@@ -103,6 +105,12 @@ struct Result {
 struct Covariance {
     std::vector<double> matrix; // Row-major in radial-bin order.
     std::vector<int> fit_bins;
+    std::vector<std::vector<int>> failed_regions; // Zero-based tangential replica indices by radial bin.
+    int min_valid_regions = 0; // Minimum sky-region count after failed replicas, over fitted bins.
+};
+struct JackknifeContributions {
+    std::vector<double> values;
+    std::vector<int> failed_regions;
 };
 struct FitInput {
     struct Metadata {
@@ -122,6 +130,12 @@ struct FitInput {
     std::uint64_t measurement_id = 0;
     std::string measurement_path;
     JackknifeWeight weight = JackknifeWeight::pair;
+    int jackknife_max_failed = defaults::jackknife_max_failed;
+    std::string jackknife_failed_summary;
+    bool hartlap_correction = defaults::hartlap_correction;
+    int hartlap_regions = 0;
+    double hartlap_factor = 1.0;
+    std::optional<double> pair_min_neff;
 };
 struct Measurement {
     FitInput::Metadata metadata;
@@ -160,12 +174,13 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
     const bcg::ScratchSpace &scratch, std::int64_t &sources_after_cuts, MPI_Comm comm);
 Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
                    const Config &cfg, MPI_Comm comm, const std::string &response_diagnostic_path = {});
-Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight, bool diagonal_only = false);
-std::vector<double> jackknife_contributions(double full, const std::vector<double> &replicas,
-    const Result &bin, JackknifeWeight weight);
+Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight,
+                                int max_failed, bool diagonal_only = false);
+JackknifeContributions jackknife_contributions(double full, const std::vector<double> &replicas,
+    const Result &bin, JackknifeWeight weight, int max_failed);
 FitInput load_fit_input(const Config &cfg);
 PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
-                          JackknifeWeight weight);
+                          JackknifeWeight weight, int max_failed);
 void validate_fit_input(const FitInput &input, bool diagonal_only = false);
 Measurement read_measurement(const bcg::fs::path &path);
 void write_measurement(const bcg::fs::path &path, const Measurement &measurement);

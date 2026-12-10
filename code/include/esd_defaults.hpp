@@ -20,12 +20,13 @@ inline constexpr double rmin = 0.1, rmax = 100.0, dzmin = 0.2, dz_err_k = 0.0;
 inline constexpr double omega_m = 0.315, h = 0.674, sigma8 = 0.811;
 inline constexpr double omega_b_h2 = 0.02237, spectral_index = 0.965, neutrino_mass = 0.06;
 inline constexpr int n_r_bins = 12, n_jack = 400, pdf_bins = 4;
+inline constexpr int jackknife_max_failed = 0;
 inline constexpr double pdf_search_scale = 10.0;
 
 // DR9 positions are one-based for all three tables.
 inline constexpr bcg::LensColumns lens_columns{
     {1, 5, 6, {}},
-    {1, 2, 3, 6, 10, 15, {}},
+    {1, 2, 3, 6, 10, 15, {}, bcg::MassFormat::log10, bcg::StellarMassUnit::h2_msun},
     {1, 2, 3, {}}
 };
 
@@ -40,6 +41,7 @@ inline constexpr bcg::ShearCalibration calibration{0.0, 0.0, 0.0, 0.0}; // m1, m
 inline constexpr int fit_walkers = 72, fit_steps = 10000, fit_burn = 1000;
 inline constexpr int fit_ensembles = 4, fit_seed = 12771;
 inline constexpr int fit_profile_draws = 4096;
+inline constexpr bool hartlap_correction = true;
 inline constexpr char fit_python_path[] = "";
 inline constexpr char fit_plot[] = "";
 inline constexpr char plot_title[] = ""; // Derived from the center when empty.

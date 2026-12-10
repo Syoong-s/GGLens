@@ -22,12 +22,21 @@ from scipy.integrate import quad
 from scipy.special import ndtri
 
 
+# ==========================================
+# Function: beta_at
+# Method: Integrate the distance and derive the critical-density prefactor from SI and IAU constants.
+# ==========================================
 def beta_at(source_z, lens_z=.35):
+    light_speed = 299792458
+    mpc_in_meters = 3.0856775814913673e22
+    solar_gm = 1.3271244e20
+    prefactor = light_speed**2 * mpc_in_meters / (4*np.pi*solar_gm)
+
     def chi(redshift):
-        return 2998*quad(lambda z: 1/np.sqrt(.28*(1+z)**3+.72), 0., redshift,
-                         epsabs=1e-11, epsrel=1e-12)[0]
+        return light_speed/1.e5 * quad(lambda z: 1/np.sqrt(.28*(1+z)**3+.72), 0., redshift,
+                                      epsabs=1e-11, epsrel=1e-12)[0]
     lens, source = chi(lens_z), chi(source_z)
-    return 1e12*lens*(source-lens)*(1+lens_z)/(1.661e18*source)
+    return 1e12*lens*(source-lens)*(1+lens_z)/(prefactor*source)
 
 
 def read_measurement(path):
@@ -166,6 +175,8 @@ self-calibrate = false
                     baseline = measured
                     check(abs(measured["measured"]-30.) < .15, run_name+" recovers the symmetric baseline")
                     if name == "constant_beta":
+                        check(measured["response"]["L1"] == float(np.float32(geometry[0])),
+                              "measured beta agrees with the independent SI/IAU calculation at stored precision")
                         disabled = run_name+"-off"
                         config.write_text(settings.replace(run_name, disabled).replace(
                             "[measurement]\n", "[measurement]\nreduced-shear-response = false\n"))

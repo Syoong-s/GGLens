@@ -164,7 +164,11 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
     }
     sample.n_lenses = points.size();
     if (sample.n_lenses < 2) throw std::runtime_error("Jackknife needs at least two groups with usable pairs");
-    sample.stellar_mass *= cfg.cosmology.h / sample.n_lenses; // Convert physical M_sun to h^-1 M_sun.
+    const auto mass_unit = cfg.lens_columns.galaxy.stellar_mass_unit;
+    double mass_conversion = 1.0; // Convert the raw catalog masses to h^-1 M_sun.
+    if (mass_unit == bcg::StellarMassUnit::h2_msun) mass_conversion = 1.0 / cfg.cosmology.h;
+    if (mass_unit == bcg::StellarMassUnit::msun) mass_conversion = cfg.cosmology.h;
+    sample.stellar_mass *= mass_conversion / sample.n_lenses;
     sample.redshift /= sample.n_lenses;
 
     const int requested = std::min(cfg.n_jack, static_cast<int>(sample.n_lenses));
@@ -198,7 +202,8 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
                   << " groups, mean z=" << sample.redshift;
         if (report_photometry) std::cout << ", select>=1: " << reliable;
         if (cfg.center == bcg::Center::bcg)
-            std::cout << ", mean stellar mass [M_sun/h]=" << sample.stellar_mass;
+            std::cout << ", stellar mass catalog unit=" << bcg::stellar_mass_unit_name(mass_unit)
+                      << ", mean stellar mass [M_sun/h]=" << sample.stellar_mass;
         std::cout << "\nJackknife regions: " << sample.regions << '/' << cfg.n_jack
                   << ", groups per region " << *bounds.first << " to " << *bounds.second << std::endl;
     }

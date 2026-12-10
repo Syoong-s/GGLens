@@ -95,7 +95,7 @@ def snapshot_summary(path):
 
 def write_sources(inputs, ras, constant=False):
     """48 rows per lens per bin, with symmetric noise and lens-level shifts."""
-    chi_lens = 2998*quad(lambda z: 1/np.sqrt(.28*(1+z)**3+.72), 0, .35)[0]
+    chi_lens = 2997.92458*quad(lambda z: 1/np.sqrt(.28*(1+z)**3+.72), 0, .35)[0]
     rng = np.random.default_rng(86193)
     lines = []
     shifts = np.array([[-3., 2.], [-2., -1.], [-1., 3.], [0., -2.],

@@ -459,29 +459,42 @@ def check_fit(reference, other):
     assert curves.best_row == expected_curves.best_row
 
 
-def check_fit_covariance(directory, measurement, mode):
+# ==========================================
+# Function: check_fit_covariance
+# Method: Rebuild the covariance independently and compare error bars and archived likelihoods.
+# ==========================================
+def check_fit_covariance(directory, measurement, mode, max_failed=0):
     groups, _, stellar_mass, _, _, rows, replicas, removed = measurement
     table = np.loadtxt(directory / "sample.dat")
     assert f"# jackknife_weight={mode}" in (directory / "sample.dat").read_text()
     chain, curves = load_fit(directory / "fit" / "sample")
     assert chain.jackknife_weight == {"pair": 0, "equal": 1}[mode]
+    assert chain.metadata["jackknife_max_failed"] == max_failed
+    hartlap = chain.metadata["hartlap"]
+    assert hartlap["enabled"]
 
     for component, field, error_column in ((0, "tangential", 5), (1, "cross", 7)):
         retained = replicas[component]
-        active = np.count_nonzero(removed, axis=1)
-        valid = np.isfinite(rows[field]) & np.isfinite(retained).all(axis=1) & (active >= 2)
-        values = retained[valid]
+        active = removed > 0
+        included = np.ones_like(active) if mode == "equal" else active
+        usable = included & np.isfinite(retained)
+        used = usable.sum(axis=1)
+        failures = included.sum(axis=1) - used
+        valid = np.isfinite(rows[field]) & (active.sum(axis=1) >= 2) & (used >= 2) & (failures <= max_failed)
+        keep = usable[valid]
+        values = np.where(keep, retained[valid], 0)
+        n_valid = used[valid, None]
         if mode == "equal":
-            centered = values - values.mean(axis=1, keepdims=True)
-            covariance = (len(groups) - 1) / len(groups) * (centered @ centered.T)
+            centered = np.where(keep, values - values.sum(axis=1, keepdims=True) / n_valid, 0)
+            weighted = (len(groups) - 1) / np.sqrt(len(groups) * (n_valid - 1)) * centered
         else:
-            fraction = removed[valid] / rows["count"][valid, None]
-            odds = np.divide(1 - fraction, fraction, out=np.zeros_like(fraction), where=fraction > 0)
-            full = rows[field][valid, None]
-            pseudo = full + odds * (full - values)
-            centered = pseudo - (fraction * pseudo).sum(axis=1, keepdims=True)
-            weighted = np.sqrt(fraction / ((1 - fraction) * active[valid, None])) * centered
-            covariance = weighted @ weighted.T
+            counts = np.where(keep, removed[valid], 0)
+            fraction = counts / rows["count"][valid, None]
+            odds = np.divide(1 - fraction, fraction, out=np.ones_like(fraction), where=keep)
+            shift = odds * (rows[field][valid, None] - values)
+            center = (counts * shift).sum(axis=1, keepdims=True) / counts.sum(axis=1, keepdims=True)
+            weighted = np.where(keep, (shift - center) / np.sqrt(n_valid * odds), 0)
+        covariance = weighted @ weighted.T
         np.testing.assert_allclose(table[valid, error_column], np.sqrt(covariance.diagonal()))
         assert np.isnan(table[~valid, error_column]).all()
 
@@ -493,7 +506,48 @@ def check_fit_covariance(directory, measurement, mode):
             use = covariance.diagonal() > 0
             chi2 = np.sum(residual * np.linalg.solve(covariance[np.ix_(use, use)], residual.T).T, axis=1)
             log_prob = chain.expand().reshape(-1, 6)[curves.chain_indices, -1]
-            np.testing.assert_allclose(chi2, -2 * log_prob, rtol=1e-10, atol=1e-10)
+            minimum = len(groups) - failures[fit_bins].max()
+            assert hartlap["regions_used"] == minimum and hartlap["n_bins"] == len(fit_bins)
+            expected = (minimum - len(fit_bins) - 2) / (minimum - 1)
+            assert hartlap["factor"] == expected
+            np.testing.assert_allclose(expected * chi2, -2 * log_prob, rtol=1e-10, atol=1e-10)
+
+
+# ==========================================
+# Function: check_failed_replicas
+# Method: Inject one failed replica per component into a verified measurement and rerun fit and pull.
+# ==========================================
+def check_failed_replicas(root, run, snapshot, measurement):
+    groups, _, _, _, _, rows, _, removed = measurement
+    n, k = len(rows), len(groups)
+    region = int(np.flatnonzero(removed[0])[0])
+    raw = bytearray(snapshot.read_bytes())
+    header_size = struct.calcsize("<8s4I8d3q3I5d")
+    replica_start = header_size + 4 + 4*k + 8*(n+1) + rows.nbytes
+    status_start = replica_start + 8*2*n*k + 8*k
+    for component in range(2):
+        struct.pack_into("<d", raw, replica_start + 8*(component*n*k + region), np.nan)
+        raw[status_start + component*(k+1) + 1 + region] = 1
+    checksum = 14695981039346656037
+    for byte in raw[:-8]:
+        checksum = ((checksum ^ byte) * 1099511628211) & ((1 << 64) - 1)
+    struct.pack_into("<Q", raw, len(raw)-8, checksum)
+    failed_snapshot = root / "failed_measurement.bin"
+    failed_snapshot.write_bytes(raw)
+    failed_measurement = load_measurement(failed_snapshot)
+    for mode in ("equal", "pair"):
+        name = f"failed-{mode}"
+        settings = f"[run]\noutput-dir = {name}\noutput = sample.dat\n[measurement]\njackknife-weight = {mode}\n"
+        strict = settings + FIT_SETTINGS + f"input = {failed_snapshot}\n"
+        run(name, strict, "--stage", "fit", error="at least six usable jackknife bins")
+        tolerant = strict.replace("[fit]", "jackknife-max-failed = 1\n[fit]")
+        output = run(name, tolerant, "--stage", "fit")
+        summary = f"bin 1 (1 failed, regions {region+1})"
+        assert summary in output
+        run(name, strict, "--stage", "pull")
+        table = root / name / "sample.dat"
+        assert f"# jackknife_max_failed=1 tolerated_bins={summary}" in table.read_text()
+        check_fit_covariance(root / name, failed_measurement, mode, max_failed=1)
 
 
 def check_lossless_codec(root):
@@ -605,9 +659,18 @@ def main():
         saved_snapshot = snapshot.read_bytes()
         assert saved_snapshot == measurement_path(combined).read_bytes()
         measurement = load_measurement(snapshot)
-        groups, _, _, fields, edges, rows, replicas, _ = measurement
+        groups, _, stellar_mass, fields, edges, rows, replicas, _ = measurement
         assert fields[1] == 0.7 and fields[6:9] == [16*6*96, -1, 16]
         assert sum(groups) == 16 and len(groups) == 12 and np.isnan(replicas[:, 2]).all()
+        np.testing.assert_allclose(stellar_mass, 1.e11 / fields[1], rtol=1.e-14)
+        for unit, scale in (("h1_msun", 1.0), ("msun", fields[1])):
+            settings = (f"[run]\nstage = measure\noutput-dir = {unit}\noutput = sample.dat\n"
+                        "cache = combined/cache/lenses.dat\n" + CATALOG_SETTINGS
+                        + f"[galaxy_columns]\nstellar-mass-unit = {unit}\n")
+            output = run(unit, settings)
+            assert "centers from cache" in output and f"stellar mass catalog unit={unit}" in output
+            actual = load_measurement(measurement_path(root / unit))[2]
+            np.testing.assert_allclose(actual, 1.e11 * scale, rtol=1.e-14)
         table = np.loadtxt(combined / "sample.dat")
         np.testing.assert_array_equal(table[:, 0], edges[:-1])
         np.testing.assert_array_equal(table[:, 1], edges[1:])
@@ -622,6 +685,9 @@ def main():
         other_rows = load_measurement(measurement_path(root / "other-regions"))[5]
         for field in ("tangential", "cross"):
             np.testing.assert_array_equal(rows[field], other_rows[field])
+        run("hartlap-boundary", "[run]\noutput-dir = hartlap-boundary\n" + FIT_SETTINGS
+            + f"input = {measurement_path(root / 'other-regions')}\n", "--stage", "fit",
+            error="Hartlap correction needs more valid jackknife regions")
 
         # With one lens per region, explicitly drop one lens and compare the
         # full remeasurement to the corresponding deletion at every radius.
@@ -649,6 +715,7 @@ def main():
         assert np.nanmax(abs(eq_table[:, 5]-table[:, 5])) > 1.e-6
         check_fit_covariance(combined, measurement, "pair")
         check_fit_covariance(equal, measurement, "equal")
+        check_failed_replicas(root, run, snapshot, measurement)
 
         small_measurement = CATALOG_SETTINGS.replace("n-r-bins = 7\nn-jack = 12", "n-r-bins = 1\nn-jack = 2")
         run("small", "[run]\nstage = measure\noutput = small/ESD_results.dat\n" + small_measurement)

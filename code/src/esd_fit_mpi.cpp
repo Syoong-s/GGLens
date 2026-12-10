@@ -23,6 +23,8 @@ void broadcast_input(FitInput &input, int rank, MPI_Comm comm) {
     MPI_Bcast(input.radius.data(), count, MPI_DOUBLE, 0, comm);
     MPI_Bcast(input.measured.data(), count, MPI_DOUBLE, 0, comm);
     MPI_Bcast(input.covariance.data(), count * count, MPI_DOUBLE, 0, comm);
+    MPI_Bcast(&input.hartlap_regions, 1, MPI_INT, 0, comm);
+    MPI_Bcast(&input.hartlap_factor, 1, MPI_DOUBLE, 0, comm);
     MPI_Bcast(&input.reduced_shear_order, 1, MPI_INT, 0, comm);
     MPI_Bcast(&input.reduced_shear_max_kappa, 1, MPI_DOUBLE, 0, comm);
     MPI_Bcast(&input.reduced_shear_max_tail, 1, MPI_DOUBLE, 0, comm);
@@ -71,9 +73,20 @@ std::unique_ptr<FitBackend> fit_esd(FitInput input, const Config &cfg, MPI_Comm 
     if (!rank) {
         validate_fit_input(input);
         if (input.bins.size() <= 5)
-            throw std::runtime_error("Five-parameter ESD fit needs at least six complete jackknife bins");
-        if (static_cast<std::size_t>(input.metadata.sample.regions) <= input.bins.size())
+            throw std::runtime_error("Five-parameter ESD fit needs at least six usable jackknife bins");
+        if (input.hartlap_correction) {
+            const int n_bins = static_cast<int>(input.bins.size());
+            if (input.hartlap_regions <= n_bins + 2)
+                throw std::runtime_error("Hartlap correction needs more valid jackknife regions than fitted radial bins + 2. "
+                                         "Increase measurement.n-jack or reduce the number of radial bins.");
+            input.hartlap_factor = static_cast<double>(input.hartlap_regions - n_bins - 2) /
+                                   (input.hartlap_regions - 1);
+        } else if (static_cast<std::size_t>(input.metadata.sample.regions) <= input.bins.size()) {
             throw std::runtime_error("A full-rank covariance needs more jackknife regions than fitted radial bins");
+        }
+        std::cout << "Hartlap correction " << (input.hartlap_correction ? "ON" : "OFF")
+                  << ", factor=" << input.hartlap_factor << ", minimum valid regions=" << input.hartlap_regions
+                  << ", fitted bins=" << input.bins.size() << std::endl;
     }
     broadcast_input(input, rank, comm);
 

@@ -175,7 +175,7 @@ std::optional<bcg::ExpressionCut> parse_expression_cut(const std::string &key, c
 // ==========================================
 void apply_ini(Config &c, const std::string &text) {
     using Setting = std::variant<std::string *, double *, int *, bool *, Stage *, std::optional<JackknifeWeight> *, bcg::Center *,
-                                 std::vector<int> *, bcg::CatalogDelimiter *, bcg::MassFormat *>;
+                                 std::vector<int> *, bcg::CatalogDelimiter *, bcg::MassFormat *, bcg::StellarMassUnit *>;
     auto &[group, galaxy, member] = c.lens_columns;
     const std::unordered_map<std::string, Setting> settings{
         {"run.stage", &c.stage},
@@ -208,6 +208,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.reduced-shear-diagnostics", &c.reduced_shear_diagnostics},
         {"measurement.pdf-search-scale", &c.pdf_search_scale},
         {"measurement.jackknife-weight", &c.jackknife_weight},
+        {"measurement.jackknife-max-failed", &c.jackknife_max_failed},
         {"group_columns.id", &group.id},
         {"group_columns.redshift", &group.redshift},
         {"group_columns.log-halo-mass", &group.halo_mass},
@@ -223,6 +224,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"galaxy_columns.delimiter", &galaxy.text.delimiter},
         {"galaxy_columns.header", &galaxy.text.header},
         {"galaxy_columns.mass-format", &galaxy.mass_format},
+        {"galaxy_columns.stellar-mass-unit", &galaxy.stellar_mass_unit},
         {"member_columns.galaxy-id", &member.galaxy_id},
         {"member_columns.group-id", &member.group_id},
         {"member_columns.brightest-flag", &member.brightest},
@@ -251,6 +253,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"fit.ensembles", &c.fit_ensembles},
         {"fit.seed", &c.fit_seed},
         {"fit.profile-draws", &c.fit_profile_draws},
+        {"fit.hartlap-correction", &c.hartlap_correction},
         {"fit.reduced-shear-order", &c.reduced_shear_order},
         {"fit.reduced-shear-max-kappa", &c.reduced_shear_max_kappa},
         {"fit.reduced-shear-max-tail", &c.reduced_shear_max_tail},
@@ -322,6 +325,11 @@ void apply_ini(Config &c, const std::string &text) {
                     if (value == "log10") *dest = bcg::MassFormat::log10;
                     else if (value == "linear") *dest = bcg::MassFormat::linear;
                     else throw std::invalid_argument("expected log10 or linear");
+                } else if constexpr (std::is_same_v<T, bcg::StellarMassUnit>) {
+                    if (value == "h2_msun") *dest = bcg::StellarMassUnit::h2_msun;
+                    else if (value == "h1_msun") *dest = bcg::StellarMassUnit::h1_msun;
+                    else if (value == "msun") *dest = bcg::StellarMassUnit::msun;
+                    else throw std::invalid_argument("expected h2_msun, h1_msun or msun");
                 } else if constexpr (std::is_same_v<T, bool>) {
                     if (value == "true" || value == "1") *dest = true;
                     else if (value == "false" || value == "0") *dest = false;
@@ -350,6 +358,8 @@ void validate_measurement_config(Config &c) {
     if (!(c.zmin >= 0 && c.zmax > c.zmin && c.mmax > c.mmin && c.rmin > 0 && c.rmax > c.rmin &&
           c.dzmin >= 0 && c.n_r_bins >= 1 && c.n_jack >= 2 && c.pdf_bins > 0))
         throw std::runtime_error("Invalid measurement parameter range");
+    if (c.jackknife_max_failed > c.n_jack - 2)
+        throw std::runtime_error("measurement.jackknife-max-failed must be at most n-jack - 2");
     if (!(std::isfinite(c.pdf_search_scale) && c.pdf_search_scale > 0.0))
         throw std::runtime_error("measurement.pdf-search-scale must be finite and positive");
     if (!(std::isfinite(c.selfcal_search_scale) && c.selfcal_search_scale > 0.0))
@@ -501,6 +511,8 @@ Config load_config(const char *ini_path, MPI_Comm comm, const char *stage_overri
     Config cfg;
     apply_ini(cfg, text);
     if (stage_override) cfg.stage = parse_stage(stage_override);
+    if (cfg.jackknife_max_failed < 0)
+        throw std::runtime_error("measurement.jackknife-max-failed must be nonnegative");
     if (cfg.stage == Stage::measure || cfg.stage == Stage::all) validate_measurement_config(cfg);
     if (cfg.stage == Stage::fit || cfg.stage == Stage::all) validate_fit_config(cfg);
     resolve_outputs(cfg, rank);
