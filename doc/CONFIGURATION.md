@@ -29,7 +29,7 @@ The release archive includes an annotated template with every supported INI key.
 | `dz-err-k` | `0` | Add this factor times the source photo-z error to `dz-min`. Set `0` or `-9999.0` to use `dz-min` alone. |
 | `n-jack` | `400` | Target number of sky regions for measurement uncertainties. Use at least `2` for measurement only or `7` for `all`. The fit needs more usable regions than fitted radial bins. |
 | `pdf-bins` | `4` | Number of internal magnitude boundaries. Four boundaries give five absolute-residual bins. |
-| `reduced-shear-response` | `true` | Measure and save the local PDF-SYM response to pair geometry. Adds one pair scan for constant geometry, two otherwise. Required for corrected fits; it does not change the ESD or its jackknife replicas. |
+| `reduced-shear-response` | `false` | Measure and save the local PDF-SYM response to pair geometry. Adds one pair scan for constant geometry, two otherwise. Required for corrected fits; it does not change the ESD or its jackknife replicas. |
 | `reduced-shear-diagnostics` | `false` | With response measurement enabled, save at most 65,536 calibrated tangential pair records for each nonempty bin whose response failed. Smaller bins are saved completely. Adds one scan of each failed bin and a bounded export buffer; does not change ESD, response coefficients, validity checks, or the fit. Each measurement gets a separate diagnostic directory and a copy of its matching snapshot. |
 | `pdf-search-scale` | `10.0` | Finite positive, dimensionless multiplier of the initial PDF-SYM half-width. The full sample and every jackknife replica compute their own seed for each radial bin and component. |
 | `jackknife-weight` | `pair` | Use per-radius deleted pair fractions or choose `equal` for the ordinary delete-one covariance. A fit can override the measurement default. Pull uses the mode recorded by the fit. |
@@ -134,10 +134,10 @@ A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`,
 | --- | --- | --- |
 | `input` | unset | In `stage = fit`, set a path to a `*_measurement.bin` from another run. The default is the snapshot derived from `[run] output` and `output-dir`. A later `pull` follows the fit's saved reference. Set this key in `pull` to locate the same snapshot after moving it. |
 | `walkers` | `72` | Even number, at least `10`. |
-| `steps`, `burn-in` | `10000`, `1000` | Steps per walker and initial steps to discard. Use fewer discard steps than total steps. |
-| `ensembles`, `seed` | `4`, `12771` | Number of independent fit runs and the nonnegative seed. |
+| `steps`, `burn-in` | `50000`, `10000` | Steps per walker and initial steps to discard. Use fewer discard steps than total steps. |
+| `ensembles`, `seed` | `40`, `12771` | Number of independent fit runs and the nonnegative seed. |
 | `profile-draws` | `4096` | Maximum number of retained chain positions sampled to compute profile bands. The archive preserves every selected position and includes the global best curve. |
-| `reduced-shear-order` | `2` | Add the first two convergence terms to the model. Use `1` for a first-order comparison, or `0` explicitly for the historical uncorrected model and legacy measurements. No additional sampling parameter is introduced. |
+| `reduced-shear-order` | `0` | Use `2` to add the first two convergence terms to the model. Use `1` for a first-order comparison, or `0` explicitly for the historical uncorrected model and legacy measurements. No additional sampling parameter is introduced. |
 | `reduced-shear-max-kappa` | `0.2` | Explicit weak-model domain prior: absolute centered-reference convergence must be below this value in each fitted bin. Allowed `(0, 0.3]`. This reference is not an upper bound on every displaced lens. |
 | `reduced-shear-max-tail` | `0.001` | Explicit weak-model domain prior: a conservative upper bound on the geometric offset fraction with convergence at least `0.5` must be below this value. Allowed `(0, 0.01]`. This is not a PDF-SYM truncation-error bound. |
 | `python-path` | unset | Optional directory containing Python packages for fitting or plotting. |
