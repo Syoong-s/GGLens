@@ -136,9 +136,9 @@ n-jack = 8
 omega-m = 0.28
 h = 0.7
 [external_columns]
-ext-ra = [1, , ]
-ext-dec = [2, , ]
-ext-zp = [3, , ]
+ext-ra = ra
+ext-dec = dec
+ext-zp = zp
 [shear_columns]
 int-g1 = g1
 int-g2 = g2

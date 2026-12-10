@@ -32,9 +32,9 @@ r-max = 25.6
 n-r-bins = 7
 n-jack = 12
 {COSMOLOGY}[external_columns]
-ext-ra = [1, , ]
-ext-dec = [2, , ]
-ext-zp = [3, , ]
+ext-ra = ra
+ext-dec = dec
+ext-zp = zp
 [shear_columns]
 int-g1 = g1
 int-g2 = g2
@@ -171,23 +171,50 @@ def check_streamed_pairs(root, run):
     assert np.isfinite(replicas).all()
 
 
+# ==========================================
+# Function: check_sparse_lens
+# Method: Check sparse-bin labels and group statistics across ranks and bins.
+# ==========================================
 def check_sparse_lens(root, run):
-    # Lens 1 has just one pair in the otherwise empty third bin.
+    # Lens 1 has one pair in the third bin. Lens 17 passes group cuts but has no pairs.
     inputs = root / "inputs"
+    groups = [line.split() for line in (inputs / "groups.dat").read_text().splitlines()]
+    groups[0][-1], groups[1][-1] = "14.1", "13.2"
+    log_masses = np.array([float(group[-1]) for group in groups])
+    (inputs / "sparse-groups.dat").write_text(
+        "".join(" ".join(group) + "\n" for group in groups) + "17 1 0 0 0.35 14.0\n"
+    )
+    (inputs / "sparse-galaxies.dat").write_text(
+        (inputs / "galaxies.dat").read_text() + "17 10 60 0 0 1 0 0 0 11 0 0 0 0 1\n"
+    )
+    (inputs / "sparse-members.dat").write_text((inputs / "members.dat").read_text() + "17 17 1\n")
+    (inputs / "sparse-groups.list").write_text(
+        "# group_cat galaxy_cat member_cat\n1\nsparse-groups.dat\nsparse-galaxies.dat\nsparse-members.dat\n"
+    )
+
     header, *rows = (inputs / "sources1.dat").read_text().splitlines()
-    sparse = ["10.065 0 0.9 0.01 0.02 1 0 0 0 0", *rows[6*96:]]
+    # Lens 2 has pairs in both source catalogs, which go to different workers.
+    other_rank_pair = (inputs / "sources0.dat").read_text().splitlines()[1]
+    sparse = ["10.065 0 0.9 0.01 0.02 1 0 0 0 0", *rows[6*96:], other_rank_pair]
     (inputs / "sparse.dat").write_text("\n".join([header, *sparse]) + "\n")
     (inputs / "sparse.list").write_text("sources0.dat\nsparse.dat\n")
     run("sparse", "[run]\nstage = measure\noutput-dir = sparse\noutput = sample.dat\n"
-        + CATALOG_SETTINGS.replace("inputs/shear.list", "inputs/sparse.list"))
-    groups, _, _, _, _, bins, replicas, removed = load_measurement(measurement_path(root / "sparse"))
+        + CATALOG_SETTINGS.replace("inputs/shear.list", "inputs/sparse.list")
+        .replace("inputs/groups.list", "inputs/sparse-groups.list"), ranks=3)
+    snapshot = measurement_path(root / "sparse")
+    groups, _, _, _, _, bins, replicas, removed = load_measurement(snapshot)
     assert groups.sum() == 15 and bins["count"][2] == 1
     assert np.count_nonzero(removed[2]) == 1 and np.isnan(replicas[:, 2]).all()
+    stats = np.genfromtxt(snapshot.with_name("group_info.dat"), names=True)
+    masses = 10**log_masses
+    assert stats["n_groups"] == len(masses)
+    np.testing.assert_allclose(stats["mean_halo_mass_msun_over_h"], masses.mean(), rtol=1.e-14)
+    np.testing.assert_allclose(stats["std_halo_mass_msun_over_h"], masses.std(), rtol=1.e-14)
 
 
 # ==========================================
 # Function: check_photometric_selection
-# Method: Exercise external limits, expression rules, and optional photo-z error pairing.
+# Method: Exercise named external columns, range rules, and optional photo-z error pairing.
 # ==========================================
 def check_photometric_selection(root, run):
     inputs = root / "inputs"
@@ -228,21 +255,31 @@ def check_photometric_selection(root, run):
 
     bare = CATALOG_SETTINGS.replace("n-r-bins = 7\nn-jack = 12", "n-r-bins = 1\nn-jack = 2")
     settings = bare.replace("inputs/shear.list", "inputs/photometry.list").replace(
-        "ext-zp = [3, , ]\n", """\
-ext-zp = [3, , ]
-ext-mag-stellar-locus = [17, , ]
-ext-mag-g = [11, 18, 21]
-ext-mag-r = [12, 21, 24]
-ext-mag-unused = [13, null, ]
-ext-mag-err-g = [14, 0.01, 0.05]
-ext-mag-err-r = [15, 0.06, 0.10]
-ext-zp-err = [16, 0.025, 0.25]
+        "ext-zp = zp\n", """\
+ext-zp = zp
+ext-mag-stellar-locus = locus
+ext-mag-g = mag_g
+ext-mag-r = mag_r
+ext-mag-unused = unused
+ext-mag-err-g = magerr_g
+ext-mag-err-r = magerr_r
+ext-zp-err = zp_err
+ext-mash = mash
+ext-de = de
+ext-score = score
 """).replace("[shear_columns]\n", """\
 [shear_columns]
 int-half_light_flux = half_light_flux
 int-half_light_area = half_light_area
 int-psf_FWHM = psf_fwhm
-""")
+""") + """\
+[cut]
+cut-mag-g = [`ext-mag-g`, 18, 21]
+cut-mag-r = [`ext-mag-r`, 21, 24]
+cut-mag-err-g = [`ext-mag-err-g`, 0.01, 0.05]
+cut-mag-err-r = [`ext-mag-err-r`, 0.06, 0.10]
+cut-zp-err = [`ext-zp-err`, 0.025, 0.25]
+"""
 
     def measure(name, settings, k, error=None):
         run(name, f"[run]\nstage = measure\noutput-dir = {name}\noutput = sample.dat\n" +
@@ -252,53 +289,45 @@ int-psf_FWHM = psf_fwhm
             return fields[6], rows["count"].sum()
 
     assert measure("photometry", settings, 2) == (2 * repeats * 6, 2 * repeats * 3)
-    no_mag_errors = settings.replace("ext-mag-err-g = [14, 0.01, 0.05]", "ext-mag-err-g = null").replace(
-        "ext-mag-err-r = [15, 0.06, 0.10]", "ext-mag-err-r = -9999.0"
+    no_mag_errors = settings.replace("cut-mag-err-g = [`ext-mag-err-g`, 0.01, 0.05]", "cut-mag-err-g = null").replace(
+        "cut-mag-err-r = [`ext-mag-err-r`, 0.06, 0.10]", "cut-mag-err-r = -9999.0"
     )
     assert measure("photometry-no-mag-errors", no_mag_errors, 2) == (2 * repeats * 10, 2 * repeats * 7)
-    morphology = settings.replace("ext-zp = [3, , ]\n", "ext-zp = [3, , ]\next-mash = [22, 1, 1]\n")
+    morphology = settings + "cut-mash = [`ext-mash`, 1, 1]\n"
     assert measure("photometry-morphology", morphology, 2) == (2 * repeats * 5, 2 * repeats * 2)
-    assert measure("photometry-star-bar", settings + "[cut]\nstar-bar-mltp = 1\n", 2) == (2 * repeats * 6, 2 * repeats * 3)
+    assert measure("photometry-star-bar", settings + "star-bar-mltp = 1\n", 2) == (2 * repeats * 6, 2 * repeats * 3)
     assert measure("photometry-error-cut-only", settings, 0) == (2 * repeats * 6, 2 * repeats * 5)
-    pair_only = settings.replace("ext-zp-err = [16, 0.025, 0.25]", "ext-zp-err = [16, null, null]")
+    pair_only = settings.replace("cut-zp-err = [`ext-zp-err`, 0.025, 0.25]", "cut-zp-err = []")
     assert measure("photometry-pair-error-only", pair_only, 2) == (2 * repeats * 8, 2 * repeats * 5)
-    assert measure("photometry-fixed-zp", settings + "[cut]\ncut-zp = [`ext-zp` > 0.79 && `ext-zp` < 1.1, 1, 1]\n", 2) == (
+    assert measure("photometry-fixed-zp", settings + "cut-zp = [`ext-zp` > 0.79 && `ext-zp` < 1.1, 1, 1]\n", 2) == (
         2 * repeats * 3, 2 * repeats * 2
     )
-    measure("photometry-bad-length", settings.replace("[11, 18, 21]", "[11, 18]"), 2,
-            error="expected [column, lower limit, upper limit]")
-    for name, value in (("bad-brackets", "[11, 18, 21"), ("legacy-list", "11, 18, 21"), ("legacy-single", "11")):
-        measure(f"photometry-{name}", settings.replace("[11, 18, 21]", value), 2,
-                error="expected a square-bracketed list")
-    measure("photometry-old-cut-key", settings + "[cut]\nmag-low = [18, 21]\n", 2,
+    measure("photometry-old-cut-key", settings + "mag-low = [18, 21]\n", 2,
             error="Unknown setting cut.mag-low")
 
-    # Intersect custom limits on zp and reuse a named shear field without masking its mapping.
-    custom = settings.replace("ext-zp = [3, , ]\n", """\
-ext-zp = [3, , ]
-ext-zp-low = [3, 0.79, null]
-ext-zp-high = [3, -9999.0, 0.9]
-ext-de = [6, 1, 1]
-ext-score = [21, , -1000]
-ext-absent = [null, 1, 2]
-ext-unused = [13, null, -9999.0]
-ext-outside = [999, , ]
-ext-off-blank =
-ext-off-null = null
-ext-off-sentinel = -9999.0
-ext-off-list = []
-""")
+    # Intersect limits on zp and share the measured de column with an external alias.
+    custom = settings + """\
+cut-zp-low = [`ext-zp`, 0.79, null]
+cut-zp-high = [`ext-zp`, -9999.0, 0.9]
+cut-de = [`ext-de`, 1, 1]
+cut-score = [`ext-score`, , -1000]
+cut-unbounded = [`ext-mag-unused`, null, -9999.0]
+cut-off-blank =
+cut-off-null = null
+cut-off-sentinel = -9999.0
+cut-off-list = []
+"""
     assert measure("external-column-cuts", custom, 2) == (2 * repeats * 3, 2 * repeats * 2)
-    measure("external-column-bad-range", custom.replace("[3, 0.79, null]", "[3, 0.9, 0.79]"), 2,
+    measure("external-column-bad-range", custom.replace("[`ext-zp`, 0.79, null]", "[`ext-zp`, 0.9, 0.79]"), 2,
             error="lower limit exceeds upper limit")
-    measure("external-column-bad-position", custom.replace("[21, , -1000]", "[999, , -1000]"), 2,
-            error="Set external_columns.ext-score to a valid one-based column number")
+    measure("external-column-bad-name", custom.replace("ext-score = score", "ext-score = absent"), 2,
+            error="Missing shear header 'absent' for external_columns.ext-score")
 
-    # These catalogs have no error column. A disabled k bypasses column lookup.
-    bare = bare.replace("ext-zp = [3, , ]\n", "ext-zp = [3, , ]\next-zp-err = [16, null, null]\n")
+    # A blank optional mapping is available only after a real header is supplied.
+    bare = bare.replace("ext-zp = zp\n", "ext-zp = zp\next-zp-err =\n")
     for k in (0, -9999.0):
         assert measure(f"no-photo-z-error-{k}", bare, k) == (16 * 6 * 96, 16 * 6 * 96)
-    measure("missing-photo-z-error", bare, 2, error="Set external_columns.ext-zp-err")
+    measure("missing-photo-z-error", bare, 2, error="Missing or empty column mapping external_columns.ext-zp-err")
 
 
 # ==========================================
@@ -533,17 +562,17 @@ def check_lossless_codec(root):
 
 def main():
     executable = Path(sys.argv[1]).resolve()
-    command = [*sys.argv[2:], "-n", "2", executable]
+    launcher = sys.argv[2:]
     with tempfile.TemporaryDirectory(prefix="fq-esd-stages-") as tmp:
         root = Path(tmp)
         env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    MPLCONFIGDIR=str(root / "matplotlib"))
 
         # Write the INI and check the requested stage outcome.
-        def run(name, settings, *options, error=None):
+        def run(name, settings, *options, error=None, ranks=2):
             ini = root / f"{name}.ini"
             ini.write_text(settings)
-            result = subprocess.run([*command, *options, ini], cwd=root, env=env,
+            result = subprocess.run([*launcher, "-n", str(ranks), executable, *options, ini], cwd=root, env=env,
                                     capture_output=True, text=True, timeout=120)
             if error is not None:
                 assert result.returncode != 0 and error in result.stderr, result.stdout + result.stderr
@@ -571,7 +600,7 @@ def main():
         assert "Measuring bin" in measured and "CAMB" not in measured
         measure_dir = root / "measure only"
         snapshot = measurement_path(measure_dir)
-        assert {p.name for p in snapshot.parent.iterdir()} == {"sample_measurement.bin"}
+        assert {p.name for p in snapshot.parent.iterdir()} == {"sample_measurement.bin", "group_info.dat"}
         assert not any(p.is_file() for p in measure_dir.iterdir())
         saved_snapshot = snapshot.read_bytes()
         assert saved_snapshot == measurement_path(combined).read_bytes()

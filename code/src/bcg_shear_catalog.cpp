@@ -39,30 +39,23 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
     }
     if (header_columns.empty()) throw std::runtime_error("Empty shear header: " + path);
 
+    const auto section = [](const std::string &key) {
+        return key.compare(0, 4, "int-") == 0 ? "shear_columns." : "external_columns.";
+    };
     std::unordered_map<std::string, int> named;
     for (const auto &[key, name] : shear_columns) {
         if (name.empty()) continue;
         const auto header_column = header_columns.find(normalized_header_name(name));
         if (header_column == header_columns.end())
-            throw std::runtime_error("Missing shear header '" + name + "' for shear_columns." + key + ": " + path);
+            throw std::runtime_error("Missing shear header '" + name + "' for " + section(key) + key + ": " + path);
         named.emplace(key, header_column->second);
     }
 
     ShearLayout layout;
     layout.columns.resize(header_columns.size());
-    const int width = static_cast<int>(layout.columns.size());
     const auto resolve = [&](const std::string &key) {
         if (const auto column = named.find(key); column != named.end()) return column->second;
-        if (const auto column = cuts.external.find(key); column != cuts.external.end()) {
-            const int position = column->second.column;
-            if (position == -1) return width - 1;
-            if (position >= 1 && position <= width) return position - 1;
-            throw std::invalid_argument("Set external_columns." + key +
-                " to a valid one-based column number for " + path);
-        }
-        throw std::invalid_argument("Missing or empty column mapping " +
-            std::string(key.compare(0, 4, "int-") == 0 ? "shear_columns." : "external_columns.") +
-            key + ": " + path);
+        throw std::invalid_argument("Missing or empty column mapping " + std::string(section(key)) + key + ": " + path);
     };
     const auto assign = [&](const char *key, Field field) {
         const int index = resolve(key);
@@ -92,13 +85,6 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
     assign("int-gf1", Field::gf1);
     assign("int-gf2", Field::gf2);
 
-    for (const auto &[key, bounds] : cuts.external) {
-        if (!bounds.low && !bounds.high) continue;
-        auto &column = layout.columns[resolve(key)];
-        if (bounds.low) column.low = std::max(column.low, *bounds.low);
-        if (bounds.high) column.high = std::min(column.high, *bounds.high);
-        column.bounded = true;
-    }
     for (const auto &cut : cuts.expressions) {
         try {
             auto code = compile_cut_expression(cut.expression, [&](const std::string &key) {
@@ -138,8 +124,6 @@ bool parse_shear_values(const std::string &line, ShearRow &row, const ShearLayou
             if (!std::isfinite(value) || std::abs(value) > 1e300) finite_row = false;
             if (column.destination >= 0) row.values[static_cast<std::size_t>(column.destination)] = value;
             if (column.expression_input) values[i] = value;
-            if (column.bounded && (value < column.low || value > column.high))
-                row.passes_column_cuts = false;
         }
         while (std::isspace(static_cast<unsigned char>(*p))) ++p;
     }
@@ -200,9 +184,8 @@ void for_each_shear_row(const std::string &path, const ShearLayout &layout,
         ++lineno;
         ShearRow row;
         if (!parse_shear_values(line, row, layout, values, path, lineno)) continue;
-        if (row.passes_column_cuts)
-            row.passes_column_cuts = std::all_of(layout.rules.begin(), layout.rules.end(),
-                [&](const auto &rule) { return evaluate_cut_expression(rule.code, values, stack, rule.low, rule.high); });
+        row.passes_column_cuts = std::all_of(layout.rules.begin(), layout.rules.end(),
+            [&](const auto &rule) { return evaluate_cut_expression(rule.code, values, stack, rule.low, rule.high); });
         visit(row);
     }
     if (!in.eof()) throw std::runtime_error("I/O failure reading: " + path);

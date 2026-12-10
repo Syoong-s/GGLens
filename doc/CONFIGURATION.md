@@ -71,7 +71,7 @@ Measurement requires `int-g1`, `int-g2`, `int-de`, `int-h1`, `int-h2`, `int-gf1`
 
 ### External columns
 
-Use `ext-<name> = [column, lower limit, upper limit]` under `[external_columns]`. Positions start at 1. Use `-1` for the last column. A column with two unbounded limits can still be referenced by an expression or by a measurement feature.
+Use `ext-<name> = header_name` under `[external_columns]`, such as `ext-zp = ZPHOT`. Rank 0 resolves nonempty names from the first catalog header, using the same case-insensitive lookup as `[shear_columns]`. Leave unused mappings blank. Put all ranges under `[cut]`.
 
 | Key | When required |
 | --- | --- |
@@ -81,7 +81,7 @@ Use `ext-<name> = [column, lower limit, upper limit]` under `[external_columns]`
 | `ext-expo-num` | Required for the per-exposure stellar-bar cut. |
 | `ext-ccd-num` | Required for a nonempty `ccd-cut`. |
 
-Additional keys such as `ext-expo-chi2 = [-1, , ]` and `ext-mag-i = [11, 10, 30]` can supply data to expressions or apply a direct range cut. A blank, `null`, or `-9999.0` in the position slot disables the entire column mapping.
+Additional keys such as `ext-expo-chi2 = Chi2` and `ext-mag-i = MAG_I` can supply data to cuts. To filter the magnitude example, use a rule under `[cut]` with the expression `ext-mag-i` enclosed in backticks and limits `10` and `30`.
 
 ## Source cuts
 
@@ -96,14 +96,14 @@ cut-zp = [`ext-zp`, 0, 5]
 cut-snr-or-stars = [`int-SNR_F` >= 8 || `int-nstar` >= 20, 1, 1]
 ```
 
-Both `[cut]` and `[external_columns]` use inclusive ranges. A blank, `null`, or `-9999.0` in a bound slot means unbounded. Two unbounded slots disable the range rule. You can also disable a complete cut by leaving it blank or setting it to `[]`, `null`, or `-9999.0`. All enabled rules must pass.
+Ranges under `[cut]` include both endpoints. A blank, `null`, or `-9999.0` in a bound slot means unbounded. Two unbounded slots disable the range rule. You can also disable a complete cut by leaving it blank or setting it to `[]`, `null`, or `-9999.0`. All enabled rules must pass.
 
 Expressions support parentheses, scientific notation, arithmetic `+ - * / % ^`, comparison `< <= > >= == !=`, and logical `! && ||`. Multiplication, division, and remainder bind more tightly than addition and subtraction. Power is right-associative and binds more tightly than unary operators. Comparisons and logical operators return `0` or `1`. Logical AND and OR short-circuit. Functions are `sqrt`, `abs`, `min`, `max`, `log`, `log10`, `exp`, and `pow`. Rows whose evaluated expressions encounter a domain error or produce a non-finite result fail the rule.
 
 | Specialized key under `[cut]` | Default | Behavior |
 | --- | --- | --- |
 | `max-dup` | `-9999.0` | A positive integer caps the size of adjacent same-position groups. Disabled mode reads rows directly. |
-| `ccd-cut` | `[]` | Exclude the listed nonnegative CCD IDs. Set `ext-ccd-num` to the actual position. |
+| `ccd-cut` | `[]` | Exclude the listed nonnegative CCD IDs. Set `ext-ccd-num` to the CCD ID header name. |
 | `star-bar-mltp`, `expo-bar-mltp` | `-9999.0` | Set global or per-exposure stellar rejection thresholds. Per-exposure selection takes precedence when both are enabled. |
 
 A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`, or `-9999.0` list element is skipped in `ccd-cut`.

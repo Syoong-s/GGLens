@@ -103,11 +103,31 @@ std::vector<int> spherical_regions(const std::vector<Point> &points, int regions
     for (auto &label : local) label = compact[label];
     return bcg::allgather_rows(local, comm);
 }
+
+// ==========================================
+// Function: matched_group_stats
+// Method: Accumulate population moments of linear halo mass over the global pair mask.
+// ==========================================
+MatchedGroupStats matched_group_stats(const std::vector<bcg::Lens> &lenses,
+                                      const std::vector<std::uint64_t> &matched) {
+    MatchedGroupStats result;
+    long double squared_deviation = 0;
+    for (std::size_t i = 0; i < lenses.size(); ++i) {
+        if (!((matched[i / bcg::lenses_per_word] >> (i % bcg::lenses_per_word)) & 1)) continue;
+        const long double mass = std::pow(10.0L, lenses[i].log_mh);
+        const long double delta = mass - result.mean_halo_mass;
+        ++result.count;
+        result.mean_halo_mass += delta / result.count;
+        squared_deviation += delta * (mass - result.mean_halo_mass);
+    }
+    result.std_halo_mass = std::sqrt(squared_deviation / result.count);
+    return result;
+}
 } // namespace
 
 // ==========================================
 // Function: make_lens_stack
-// Method: Use the same participating group sample to set both sky regions and the fixed model inputs.
+// Method: Build the model sample and collect mass statistics for all groups with pairs.
 // ==========================================
 LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
                           const std::vector<std::unique_ptr<bcg::PairStore>> &bins,
@@ -168,7 +188,12 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
     const auto bounds = std::minmax_element(counts.begin(), counts.end());
     int rank = 0;
     MPI_Comm_rank(comm, &rank);
+    // Include groups found exclusively in sparse bins after assigning the deletion labels.
+    for (std::size_t i = 0; i < active.size(); ++i) active[i] |= sparse[i];
+    MPI_Reduce(rank == 0 ? MPI_IN_PLACE : active.data(), rank == 0 ? active.data() : nullptr,
+               static_cast<int>(active.size()), MPI_UINT64_T, MPI_BOR, 0, comm);
     if (!rank) {
+        stack.matched_groups = matched_group_stats(lenses, active);
         std::cout << "Combined " << bcg::center_name(cfg.center) << " stack: " << sample.n_lenses
                   << " groups, mean z=" << sample.redshift;
         if (report_photometry) std::cout << ", select>=1: " << reliable;

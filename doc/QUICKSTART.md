@@ -6,7 +6,7 @@ Prepare a numbered list of Group, Galaxy, and Member catalogs and a separate lis
 
 ## 2. Create the run configuration
 
-Save a configuration file such as `esd.ini`. The example below uses the minimal shear header with `ra dec zphot` followed by the seven shear fields. Match the positions and header names to your files. [Shear header example](INPUTS.md#shear-catalogs)
+Save a configuration file such as `esd.ini`. The example below uses the minimal shear header with `ra dec zphot` followed by the seven shear fields. Match the configured header names to your files. [Shear header example](INPUTS.md#shear-catalogs)
 
 ```ini
 [run]
@@ -19,9 +19,9 @@ output = ESD_results.dat
 center = bcg
 
 [external_columns]
-ext-ra = [1, , ]
-ext-dec = [2, , ]
-ext-zp = [3, , ]
+ext-ra = ra
+ext-dec = dec
+ext-zp = zphot
 
 [shear_columns]
 int-g1 = g1

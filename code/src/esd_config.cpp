@@ -114,40 +114,20 @@ std::vector<int> parse_ccd_cut(const std::string &value) {
 }
 
 // ==========================================
-// Function: parse_range_entries
-// Method: Decode a selector and two optional inclusive numeric bounds.
+// Function: validate_column_name
+// Method: Check a header mapping and reject retired positional external settings.
 // ==========================================
-std::vector<std::string> parse_range_entries(const std::string &value, const char *format) {
-    auto entries = list_entries(value);
-    if (entries.empty() || (entries.size() == 1 && is_disabled_list_value(entries.front()))) return {};
-    if (entries.size() != 3) throw std::invalid_argument(format);
-    return entries;
-}
-
-// ==========================================
-// Function: parse_bounds
-// Method: Share unbounded sentinel handling and range validation across rule types.
-// ==========================================
-std::pair<std::optional<double>, std::optional<double>> parse_bounds(const std::vector<std::string> &entries) {
-    const auto low = parse_optional_number<double>(entries[1]);
-    const auto high = parse_optional_number<double>(entries[2]);
-    if (low && high && *low > *high) throw std::invalid_argument("lower limit exceeds upper limit");
-    return {low, high};
-}
-
-// ==========================================
-// Function: parse_external_column
-// Method: Retain an available column even when its own bounds are both disabled.
-// ==========================================
-std::optional<bcg::ExternalColumn> parse_external_column(const std::string &value) {
-    const auto entries = parse_range_entries(value, "expected [column, lower limit, upper limit]");
-    if (entries.empty()) return std::nullopt;
-    const auto column = parse_optional_number<int>(entries[0]);
-    if (!column) return std::nullopt;
-    if (*column < -1 || *column == 0)
-        throw std::invalid_argument("expected a positive one-based column number or -1");
-    const auto [low, high] = parse_bounds(entries);
-    return bcg::ExternalColumn{*column, low, high};
+void validate_column_name(const std::string &value, bool external) {
+    if (value.empty()) return;
+    bool positional = false;
+    if (external) {
+        const char *start = value.c_str();
+        char *end = nullptr;
+        std::strtod(start, &end);
+        positional = value.front() == '[' || (end != start && *end == '\0');
+    }
+    if (positional || value == "null" || value.find_first_of(" \t\r\n") != std::string::npos)
+        throw std::invalid_argument("expected a shear header name or an empty mapping");
 }
 
 // ==========================================
@@ -155,9 +135,13 @@ std::optional<bcg::ExternalColumn> parse_external_column(const std::string &valu
 // Method: Keep only rules with a bound and save their INI location for compiler errors.
 // ==========================================
 std::optional<bcg::ExpressionCut> parse_expression_cut(const std::string &key, const std::string &value, int line) {
-    const auto entries = parse_range_entries(value, "expected [expression, lower limit, upper limit]");
-    if (entries.empty()) return std::nullopt;
-    const auto [low, high] = parse_bounds(entries);
+    const auto entries = list_entries(value);
+    if (entries.empty() || (entries.size() == 1 && is_disabled_list_value(entries.front())))
+        return std::nullopt;
+    if (entries.size() != 3) throw std::invalid_argument("expected [expression, lower limit, upper limit]");
+    const auto low = parse_optional_number<double>(entries[1]);
+    const auto high = parse_optional_number<double>(entries[2]);
+    if (low && high && *low > *high) throw std::invalid_argument("lower limit exceeds upper limit");
     if (!low && !high) return std::nullopt;
     if (entries[0].empty()) throw std::invalid_argument("expected a cut expression");
     return bcg::ExpressionCut{key, entries[0], line, low, high};
@@ -284,14 +268,9 @@ void apply_ini(Config &c, const std::string &text) {
         if (!seen.insert(key).second) throw error("Repeated setting " + key);
         const auto value = parse_ini_value(line.substr(equal + 1));
         try {
-            if (shear) {
-                if (value == "null" || value.find_first_of(" \t\r\n") != std::string::npos)
-                    throw std::invalid_argument("expected a shear header name or an empty mapping");
+            if (shear || external) {
+                validate_column_name(value, external);
                 c.shear_columns.emplace(name, value);
-                continue;
-            }
-            if (external) {
-                if (auto column = parse_external_column(value)) c.cuts.external.emplace(name, *column);
                 continue;
             }
             if (expression) {
@@ -404,6 +383,10 @@ void validate_fit_config(const Config &c) {
         throw std::runtime_error("MCMC chain exceeds MPI count limits");
 }
 
+// ==========================================
+// Function: resolve_outputs
+// Method: Resolve stage outputs and reject collisions with other products.
+// ==========================================
 void resolve_outputs(Config &c, int rank) {
     using bcg::fs::path;
     const path output(c.output), directory(c.output_dir);
@@ -425,6 +408,7 @@ void resolve_outputs(Config &c, int rank) {
     const bool measures = c.stage == Stage::all || c.stage == Stage::measure;
     const bool renders = c.stage == Stage::all || c.stage == Stage::pull;
     if (measures) {
+        c.group_info_output = (measurement_dir / "group_info.dat").string();
         if (c.self_calibrate) c.fd_points_output = (measurement_dir / (stem + "_fd_points.dat")).string();
         if (!c.cache.empty() && c.center != bcg::Center::bcg) {
             const path cache(c.cache);
@@ -461,6 +445,7 @@ void resolve_outputs(Config &c, int rank) {
             if (!renders) require_distinct(c.output);
             require_distinct(c.cache);
             require_distinct(c.fd_points_output);
+            require_distinct(c.group_info_output);
         }
     }
 }

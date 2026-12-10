@@ -51,11 +51,11 @@ struct Config {
     double reduced_shear_max_tail = 0.001; // Offset-prior probability bound for kappa > 0.5.
     std::string fit_python_path = defaults::fit_python_path;
     std::string fit_input_path, measurement_output, fit_archive;
-    std::string fd_points_output;
+    std::string fd_points_output, group_info_output;
     std::string fit_plot = defaults::fit_plot, plot_title = defaults::plot_title;
     std::string posterior_plot, fd_plot;
     bcg::LensColumns lens_columns = defaults::lens_columns;
-    bcg::ShearColumns shear_columns;
+    bcg::ShearColumns shear_columns; // Named int-* and ext-* mappings in the combined catalog.
     bcg::Cuts cuts;
     bcg::ShearCalibration calibration = defaults::calibration;
     std::int64_t self_calibration_sources = 0;
@@ -79,9 +79,14 @@ struct LensSummary {
     double stellar_mass = 0; // Mean in h^-1 M_sun.
     double redshift = 0;
 };
+struct MatchedGroupStats {
+    std::int64_t count = 0;
+    long double mean_halo_mass = 0, std_halo_mass = 0; // h^-1 M_sun.
+};
 struct LensStack {
     std::vector<int> labels;
     LensSummary sample;
+    MatchedGroupStats matched_groups;
     std::vector<int> groups_per_region;
     std::int64_t photometry_selected = -1;
 };

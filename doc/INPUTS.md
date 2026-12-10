@@ -79,4 +79,4 @@ Supply source RA, Dec, and photo-z through `ext-ra`, `ext-dec`, and `ext-zp`. RA
 # ra dec zphot g1 g2 de h1 h2 gf1 gf2
 ```
 
-For that layout use `ext-ra = [1, , ]`, `ext-dec = [2, , ]`, and `ext-zp = [3, , ]` under `[external_columns]`. Under `[shear_columns]`, map the seven required `int-*` measurement keys to the corresponding header names. When adapting the full example INI to a smaller catalog, leave unused mappings blank and disable any cuts that depend on them. [Shear columns and cuts](CONFIGURATION.md#shear-columns)
+For that layout use `ext-ra = ra`, `ext-dec = dec`, and `ext-zp = zphot` under `[external_columns]`. Under `[shear_columns]`, map the seven required `int-*` measurement keys to their header names. The full example uses `EXT_RA`, `EXT_DEC`, and `ZPHOT` for the external fields in a combined catalog. Set the mappings to your catalog's actual names, leave unused mappings blank, and configure the matching ranges under `[cut]`. [Shear columns and cuts](CONFIGURATION.md#shear-columns)

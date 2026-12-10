@@ -12,9 +12,9 @@ NAMES = ("poly_chi2 xc yc sigma nstar imax jmax half_light_flux half_light_area 
          "psf_FWHM SNR_F ra dec gf1 gf2 g1 g2 de h1 h2 cos2 sin2 parity").split()
 COLUMNS = """\
 [external_columns]
-ext-ra = [1, , ]
-ext-dec = [2, , ]
-ext-zp = [3, , ]
+ext-ra = ra
+ext-dec = dec
+ext-zp = zp
 [shear_columns]
 int-g1 = g1
 int-g2 = g2
@@ -88,6 +88,9 @@ def main():
         run("[run]\nstage = fit\n", stage="fit")
         run("[cuts]\nmax-dup = 5\n", error="Unknown section cuts")
         run("[external_columns]\nra = 5\n", error="Unknown setting external_columns.ra")
+        for old_value in ("[1, , ]", "1", "-1", "[]", "null", "-9999.0"):
+            run(f"[external_columns]\next-ra = {old_value}\n",
+                error="Invalid value for external_columns.ext-ra")
 
         example = (code / "esd.example.ini").read_text()
         for stage in ("all", "measure", "fit", "pull"):
@@ -116,6 +119,8 @@ def main():
         unused.write_text(SHEAR_HEADER.rstrip() + " snr_f nstar imax jmax ccd\n"
                           "1 0 0.9 0.01 0.02 1 0 0 0 0 unused unused unused unused unused\n")
         assert run(COLUMNS + "int-nstar = nstar\n", unused)["rows"] == [1, 0]
+        run(COLUMNS.replace("ext-ra = ra", "ext-ra = missing_ra"), unused,
+            error="Missing shear header 'missing_ra' for external_columns.ext-ra")
         run(COLUMNS + "int-nstar = nstar\n", catalog, error="Missing shear header 'nstar' for shear_columns.int-nstar")
         run(COLUMNS + "int-nstar = null\n", catalog, error="expected a shear header name or an empty mapping")
         missing = root / "missing.dat"
@@ -151,7 +156,7 @@ def main():
                            + "int-flux = Flux\nint-area = Area\nint-SNR_F = SNR\nint-absent =\n")
         assert run(mapped_settings, mapped)["rows"] == [4, 0]
         assert run(mapped_settings + "[calibration]\ngf-lim = 0.0015\n", mapped)["rows"] == [0, 0]
-        ccd = mapped_settings.replace("[external_columns]\n", "[external_columns]\next-ccd-num = [-1, , ]\n")
+        ccd = mapped_settings.replace("[external_columns]\n", "[external_columns]\next-ccd-num = SNR\n")
         assert run(ccd + "[cut]\nccd-cut = [8]\n", mapped)["rows"] == [2, 0]
         both = mapped_settings + """\
 [cut]
@@ -172,15 +177,14 @@ cut-disabled = [`int-absent`, null, -9999.0]
             run(mapped_settings + f"[cut]\ncut-bad = [{expression}, 0, null]\n", mapped, error=error)
         run(mapped_settings + "[cut]\ncut-bad = [`int-flux`, 11, 10]\n", mapped, error="lower limit exceeds upper")
 
-        # The versioned template preserves the old thresholds with inclusive endpoints.
+        # The template preserves the thresholds with inclusive endpoints and reordered metadata.
         full = root / "example.dat"
-        prefix_names = [f"meta{i}" for i in range(1, 18)]
-        base = {key: 0 for key in prefix_names + NAMES + ["Chi2"]}
-        base.update(meta5=10, meta17=5, half_light_flux=20, half_light_area=4, nstar=16,
+        all_names = ["Chi2", "ZPHOT", "EXT_DEC"] + NAMES + ["EXT_RA"]
+        base = {key: 0 for key in all_names}
+        base.update(EXT_RA=10, ZPHOT=5, half_light_flux=20, half_light_area=4, nstar=16,
                     imax=64, jmax=64, de=1, Chi2=0.01)
-        all_names = prefix_names + NAMES + ["Chi2"]
-        rows = [base] + [dict(base, meta5=i, **change) for i, change in enumerate(
-            ({"meta17": 5.1}, {"imax": 65}, {"jmax": 65}, {"nstar": 15}, {"Chi2": 0.02},
+        rows = [base] + [dict(base, EXT_RA=i, **change) for i, change in enumerate(
+            ({"ZPHOT": 5.1}, {"imax": 65}, {"jmax": 65}, {"nstar": 15}, {"Chi2": 0.02},
              {"half_light_flux": 19}, {"gf2": 0.002}), 11)]
         full.write_text("# " + " ".join(all_names) + "\n" +
                         "".join(" ".join(str(row[key]) for key in all_names) + "\n" for row in rows))

@@ -62,8 +62,24 @@ void finish_response_diagnostics(const std::string &directory, const bcg_esd::Co
 }
 
 // ==========================================
+// Function: write_group_info
+// Method: Publish the matched-group halo mass statistics as a single text record.
+// ==========================================
+void write_group_info(const bcg::fs::path &path, const bcg_esd::MatchedGroupStats &stats) {
+    bcg::archive::publish(path, [&](const auto &temporary) {
+        std::ofstream out(temporary);
+        if (!out) throw std::runtime_error("Cannot write group information: " + path.string());
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out << "n_groups mean_halo_mass_msun_over_h std_halo_mass_msun_over_h\n"
+            << stats.count << ' ' << std::setprecision(std::numeric_limits<long double>::max_digits10)
+            << stats.mean_halo_mass << ' ' << stats.std_halo_mass << '\n';
+        out.close();
+    });
+}
+
+// ==========================================
 // Function: measure
-// Method: Measure the ESD and publish the data needed to fit it on a later run.
+// Method: Measure the ESD and publish the snapshot and matched-group statistics.
 // ==========================================
 void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     int rank = 0, size = 1;
@@ -126,7 +142,9 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
         bcg_esd::write_measurement(cfg.measurement_output, measurement);
     else
         finish_response_diagnostics(response_diagnostic_directory,cfg,measurement);
+    write_group_info(cfg.group_info_output, stack.matched_groups);
     std::cout << "Saved ESD measurement: " << cfg.measurement_output << std::endl;
+    std::cout << "Saved matched-group statistics: " << cfg.group_info_output << std::endl;
 }
 
 void run(bcg_esd::Config &cfg, MPI_Comm comm) {

@@ -179,9 +179,9 @@ h = 0.7
 reduced-shear-response = {str(response).lower()}
 reduced-shear-diagnostics = {str(diagnostics).lower()}
 [external_columns]
-ext-ra = [1, , ]
-ext-dec = [2, , ]
-ext-zp = [3, , ]
+ext-ra = ra
+ext-dec = dec
+ext-zp = zp
 [shear_columns]
 int-g1 = g1
 int-g2 = g2

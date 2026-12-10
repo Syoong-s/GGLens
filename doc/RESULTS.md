@@ -5,6 +5,7 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 | File | Contents |
 | --- | --- |
 | `measurement/ESD_results_measurement.bin` | All measured bins, both sets of jackknife replicas and fit statuses, deleted pair counts, covariance weighting, lens and calibration statistics, cosmology, plus reduced-shear response coefficients, conditional replicas and diagnostics |
+| `measurement/group_info.dat` | Count, mean halo mass, and population standard deviation for groups with at least one lens–source pair |
 | `measurement/ESD_results_fd_points.dat` | FD test points for both Cartesian components when self-calibration is enabled |
 | `fit/ESD_results/ESD_results_chain.bin` | All retained five-parameter samples and log probabilities in their original ensemble, step, and walker order, plus sampling diagnostics and the measurement reference |
 | `fit/ESD_results/ESD_results_profile_draws.bin` | Joint ESD curve predictions at the selected chain positions and at the global best fit |
@@ -18,6 +19,10 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 The binary snapshots preserve double precision. The measurement includes the source count after cuts, the number of all-radius sources used for self-calibration, the effective calibration coefficients, and the BCG photometry selection count when available. The total number of lens–source pairs is the sum of the per-bin counts. The jackknife replicas supply the fit covariance and both sets of ESD errors. The table header records the covariance weighting used for the fit.
 
 The ESD fit plot uses a logarithmic vertical axis from $10^{-1}$ to $10^3$ in $h\,M_\odot/\mathrm{pc}^2$. If an error bar crosses a plot limit, its visible portion is drawn. The ESD table reports the signed measurements.
+
+## Matched group masses
+
+Each successful measurement writes one row to `measurement/group_info.dat`. It counts each group with at least one accepted pair once across all radial bins and MPI ranks, including groups whose only pairs are in bins too sparse for PDF-SYM. Each group has equal weight. The mean and population standard deviation use linear halo masses in solar masses divided by `h`. Subsequent measurements in the same result directory replace this file.
 
 ## FD test points
 

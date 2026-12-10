@@ -13,11 +13,6 @@ constexpr bool cut_enabled(double threshold) {
     return threshold >= -999.0;
 }
 
-struct ExternalColumn {
-    int column;
-    std::optional<double> low, high;
-};
-
 struct ExpressionCut {
     std::string key, expression;
     int line;
@@ -32,7 +27,6 @@ struct Cuts {
     double gf_lim = cut_off; // [calibration] FD cut. The FD grid has its own fallback.
     double star_bar_mltp = cut_off, expo_bar_mltp = cut_off, max_dup = cut_off;
     std::vector<int> excluded_ccds; // Sorted during configuration validation.
-    std::unordered_map<std::string, ExternalColumn> external;
     std::vector<ExpressionCut> expressions;
 
     // ==========================================

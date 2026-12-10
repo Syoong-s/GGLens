@@ -23,17 +23,14 @@ struct ShearRow {
 
 // ==========================================
 // Structure: ShearLayout
-// Method: Store the destination and active limits of each input column.
+// Method: Store input dependencies and compiled cut expressions.
 // ==========================================
 struct ShearLayout {
     struct Column {
         int destination = -1;
-        bool bounded = false;
         bool expression_input = false;
-        double low = -std::numeric_limits<double>::infinity();
-        double high = std::numeric_limits<double>::infinity();
 
-        bool used() const { return destination >= 0 || bounded || expression_input; }
+        bool used() const { return destination >= 0 || expression_input; }
     };
     struct Rule {
         std::vector<CutInstruction> code;
