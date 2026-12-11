@@ -1,5 +1,6 @@
 #include "bcg_dr9.hpp"
 #include "bcg_esd.hpp"
+#include "bcg_dr9_rows.hpp"
 #include "bcg_mpi_rows.hpp"
 #include <iostream>
 
@@ -54,6 +55,35 @@ std::vector<bcg::Lens> load_lenses(const Config &cfg, MPI_Comm comm) {
         std::cout << "Resolved " << lenses.size() << ' ' << bcg::center_name(cfg.center)
                   << " centers" << std::endl;
     }
+    return lenses;
+}
+// ==========================================
+// Function: load_random_lenses
+// Method: Read selected redshifts and sky positions without requiring Group or Member files.
+// ==========================================
+std::vector<bcg::Lens> load_random_lenses(const Config &cfg, MPI_Comm comm) {
+    const auto &catalog = cfg.random_catalog;
+    if (!catalog.enabled) return {};
+    bcg::Dr9Rows rows(catalog.path, false, comm);
+    bcg::Dr9Fields fields(catalog.path, bcg::CatalogDelimiter::whitespace);
+    std::vector<bcg::Lens> local;
+    for (std::string line; rows.next(line);) {
+        fields.reset(line);
+        bcg::Lens lens;
+        lens.ra = fields.number<double>(catalog.ra);
+        lens.dec = fields.number<double>(catalog.dec);
+        lens.z = fields.number<double>(catalog.zp);
+        if (!(lens.ra >= 0 && lens.ra <= 360 && lens.dec >= -90 && lens.dec <= 90 &&
+                lens.z > 0 && std::isfinite(lens.z)))
+            throw std::runtime_error("Invalid RA, Dec or redshift in [random_catalog] " + catalog.path);
+        if (lens.z >= cfg.zmin && lens.z < cfg.zmax) local.push_back(lens);
+    }
+    auto lenses = bcg::allgather_rows(local, comm);
+    if (lenses.empty()) throw std::runtime_error("No random lenses are inside the configured lens redshift range");
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    if (!rank) std::cout << "Random lenses within the measurement redshift range: "
+                         << lenses.size() << " from " << catalog.path << std::endl;
     return lenses;
 }
 } // namespace bcg_esd

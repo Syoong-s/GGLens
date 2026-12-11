@@ -40,6 +40,20 @@ Each ESD search starts at \(s_{\rm mean}\pm k\,w_{\rm seed}\), where \(s_{\rm me
 
 Use matching cosmology settings when comparing samples. The defaults are `omega-m` at `0.315`, `h` at `0.674`, `sigma8` at `0.811`, `omega-b-h2` at `0.02237`, `spectral-index` at `0.965`, and `neutrino-mass` at `0.06` eV. The program generates its fit inputs from these settings.
 
+## Random lens catalog
+
+Set `[random_catalog] enabled = true` during measurement to subtract the random-center tangential and cross ESD, including each Jackknife replica. The random catalog should use the real lens sample's angular coverage and redshift distribution. The input is whitespace-delimited with optional blank lines and `#` comments. Both catalogs use the same shear cuts, calibration, radial bins, and sky regions.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Measure the supplied random centers and save their estimates with the measurement. |
+| `path` | unset | Random catalog path, relative to the launch directory when supplied as a relative path. |
+| `ra` | `1` | One-based right ascension column in degrees, in the range `[0, 360]`. |
+| `dec` | `2` | One-based declination column in degrees. |
+| `zp` | `3` | One-based lens redshift column. Rows are selected in `[z-min, z-max)`. |
+
+Fit and pull recover the correction from the measurement snapshot. For pair-weighted covariance, the deletion weights come from the real lens sample. The fit's lens summary and reduced-shear response also come from the real lens sample.
+
 ## Group, Galaxy, and Member columns
 
 Positions are one-based in all three sections. Negative positions count backward, with `-1` for the last column. The defaults match the DR9 layout. A position is checked at startup when the selected center uses it.
@@ -142,7 +156,7 @@ A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`,
 | `reduced-shear-max-tail` | `0.001` | Explicit weak-model domain prior: a conservative upper bound on the geometric offset fraction with convergence at least `0.5` must be below this value. Allowed `(0, 0.01]`. This is not a PDF-SYM truncation-error bound. |
 | `python-path` | unset | Optional directory containing Python packages for fitting or plotting. |
 
-The fit reads version 3 measurement snapshots with reduced-shear response coefficients and diagnostics. Version 2 snapshots remain readable, but corrected fits require a new measurement; `reduced-shear-order = 0` explicitly permits a historical fit. Missing or invalid response bins raise an error rather than silently using mean source geometry. Set `[measurement] jackknife-weight` to `equal` or `pair` to choose the covariance for this fit. Omitting the setting uses the weight recorded by the measurement.
+Measurement snapshots from version 3 onward include reduced-shear response coefficients and diagnostics. Version 2 snapshots can use `reduced-shear-order = 0` for a historical fit. Missing or invalid response bins raise an error for a reduced-shear fit. Set `[measurement] jackknife-weight` to `equal` or `pair` to choose the covariance for this fit. Omitting the setting uses the weight recorded by the measurement.
 
 The response preflight lists **all** unavailable fitted bins with their radius, pair count, status, pilot size and H/V when defined. `missing` means no response is stored. A status such as `too_few`, `weak_response` or `unstable_response` means measurement was attempted but the current estimator did not validate it. Turning `reduced-shear-response` on again or rerunning only `fit` cannot reconstruct these responses. To investigate, rerun `--stage measure` with `reduced-shear-response = true` and `reduced-shear-diagnostics = true`. The diagnostic export supplies inputs for a separate calibration study; it does not automatically make a failed response valid. See [diagnostic outputs](RESULTS.md#reduced-shear-diagnostic-samples).
 

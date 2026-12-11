@@ -100,11 +100,17 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
                          << ", buffer budget per rank: " << cfg.memory_mib << " MiB\n"
                          << "Scratch root: " << cfg.scratch_dir << std::endl;
     const auto lenses = bcg_esd::load_lenses(cfg, comm);
+    const auto random_lenses = bcg_esd::load_random_lenses(cfg, comm);
     bcg::ScratchSpace scratch(cfg.scratch_dir, comm);
     bcg_esd::Measurement measurement;
-    auto bins = bcg_esd::build_pair_spools(lenses, files, layout, cfg, scratch,
-                                         measurement.sources_after_cuts, comm);
-    auto stack = bcg_esd::make_lens_stack(lenses, bins, cfg, comm);
+    auto spools = bcg_esd::build_pair_spools(lenses, random_lenses, files, layout, cfg, scratch,
+                                            measurement.sources_after_cuts, comm);
+    auto stack = bcg_esd::make_lens_stack(lenses, spools.real, cfg, comm);
+    auto random_cfg = cfg;
+    random_cfg.reduced_shear_response = false;
+    const auto random_stack = random_lenses.empty() ? bcg_esd::LensStack{} :
+        bcg_esd::make_random_stack(random_lenses, stack);
+    measurement.random_lenses = random_lenses.size();
     const auto edges = bcg_esd::radial_edges(cfg);
     const auto response_diagnostic_directory = begin_response_diagnostics(cfg, comm);
     if (!rank) measurement.bins.reserve(cfg.n_r_bins);
@@ -115,13 +121,24 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
         if (!response_diagnostic_directory.empty())
             response_diagnostic_path = (bcg::fs::path(response_diagnostic_directory) /
                 ("bin_"+std::to_string(i+1)+".tsv")).string();
-        auto result = bcg_esd::measure_bin(*bins[i], edges[i], edges[i + 1], stack, cfg, comm,
+        auto result = bcg_esd::measure_bin(*spools.real[i], edges[i], edges[i + 1], stack, cfg, comm,
                                           response_diagnostic_path);
-        bins[i]->release(); bins[i].reset();
+        spools.real[i]->release(); spools.real[i].reset();
         if (!rank) {
             std::cout << "bin " << i + 1 << '/' << cfg.n_r_bins << " pairs=" << result.count
                       << " R_eff=" << result.effective << " ESD=" << result.measured << std::endl;
             measurement.bins.push_back(std::move(result));
+        }
+        if (!spools.random.empty()) {
+            if (!rank) std::cout << "Measuring random bin " << i+1 << '/' << cfg.n_r_bins << std::endl;
+            auto random = bcg_esd::measure_bin(*spools.random[i], edges[i], edges[i+1],
+                                               random_stack, random_cfg, comm);
+            spools.random[i]->release(); spools.random[i].reset();
+            if (!rank) {
+                std::cout << "Random bin " << i+1 << " pairs=" << random.count
+                          << " ESD=" << random.measured << " cross=" << random.cross << std::endl;
+                measurement.random_bins.push_back(std::move(random));
+            }
         }
     }
     scratch.cleanup(comm);

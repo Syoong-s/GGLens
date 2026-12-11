@@ -86,11 +86,15 @@ def measurement_path(directory, name="sample"):
     return directory / "measurement" / f"{name}_measurement.bin"
 
 
-def load_measurement(path, with_response=False):
+# ==========================================
+# Function: load_measurement
+# Method: Decode test snapshot data and optional random measurements for independent comparison.
+# ==========================================
+def load_measurement(path, with_response=False, with_random=False):
     data = path.read_bytes()
     header = struct.Struct("<8s4I8d3q3I5d")
     (magic, version, center, n, regions, z, stellar_mass, *fields) = header.unpack_from(data)
-    assert (magic, version, center) == (b"FQESDMEA", 3, 0)
+    assert magic == b"FQESDMEA" and version in (3, 4) and center == 0
     weight, = struct.unpack_from("<I", data, header.size)
     assert weight in (0, 1)
     groups = np.frombuffer(data, dtype="<u4", count=regions, offset=header.size + 4)
@@ -123,12 +127,26 @@ def load_measurement(path, with_response=False):
                 assert values[1] == values[0]**2
         response.append(dict(status=status, constant_beta=bool(constant), pilot_count=pilot_count,
                              bandwidths=bandwidths, replicas=coefficients, **dict(zip(names, values))))
+    random_data = None
+    if version == 4:
+        random_lenses, = struct.unpack_from("<q", data, offset)
+        offset += 8
+        random_type = np.dtype(row_type.descr + [("replicas", "<f8", (2, regions)),
+                                                ("removed", "<i8", regions), ("status", "u1", (2, regions+1))])
+        random = np.frombuffer(data, dtype=random_type, count=n, offset=offset)
+        offset += random.nbytes
+        assert random_lenses > 0
+        np.testing.assert_array_equal(random["removed"].sum(axis=1), random["count"])
+        np.testing.assert_array_equal(random["status"][:, :, 1:] == 0, np.isfinite(random["replicas"]))
+        random_data = random_lenses, random
     assert len(data) == offset + 8
     np.testing.assert_array_equal(stats["removed"].sum(axis=1), rows["count"])
     replicas = replicas.reshape(2, n, regions)
     np.testing.assert_array_equal(stats["status"][:, :, 1:] == 0, np.isfinite(replicas.transpose(1, 0, 2)))
     result = groups, z, stellar_mass, fields, edges, rows, replicas, stats["removed"]
-    return (*result, response) if with_response else result
+    if with_response:
+        result += (response,)
+    return (*result, random_data) if with_random else result
 
 
 def repeat_lenses(inputs, prefix, copies, ra_step=0.0):
@@ -550,6 +568,39 @@ def check_failed_replicas(root, run, snapshot, measurement):
         check_fit_covariance(root / name, failed_measurement, mode, max_failed=1)
 
 
+# ==========================================
+# Function: check_random_subtraction
+# Method: Compare the full and delete-one subtraction, archived inputs, and offline export.
+# ==========================================
+def check_random_subtraction(root, run, measurement):
+    galaxies = (root / "inputs" / "galaxies.dat").read_text().splitlines()
+    random_path = root / "random.dat"
+    random_path.write_text("# zp dec ra\n" + "".join(f".36 {row.split()[2]} {row.split()[1]}\n" for row in galaxies))
+    run_settings = "[run]\noutput-dir = random\noutput = sample.dat\n"
+    measure = run_settings + CATALOG_SETTINGS + f"[random_catalog]\nenabled = true\npath = {random_path}\nra = 3\ndec = 2\nzp = 1\n"
+    run("random-measure", measure, "--stage", "measure")
+    directory = root / "random"
+    measured = load_measurement(measurement_path(directory), with_random=True)
+    groups, redshift, mass, fields, edges, rows, replicas, removed, random_data = measured
+    random_lenses, random = random_data
+    assert random_lenses == len(galaxies)
+    for field in rows.dtype.names:
+        np.testing.assert_array_equal(rows[field], measurement[5][field])
+    np.testing.assert_array_equal(replicas, measurement[6])
+    corrected = rows.copy()
+    corrected["tangential"] -= random["tangential"]
+    corrected["cross"] -= random["cross"]
+    corrected_replicas = replicas - random["replicas"].transpose(1, 0, 2)
+    random_path.unlink()
+    run("random-fit", run_settings + FIT_SETTINGS, "--stage", "fit")
+    run("random-pull", run_settings + FIT_SETTINGS, "--stage", "pull")
+    table = np.loadtxt(directory / "sample.dat")
+    np.testing.assert_array_equal(table[:, 4], corrected["tangential"])
+    np.testing.assert_array_equal(table[:, 6], corrected["cross"])
+    assert f"# random_subtraction=true random_lenses={random_lenses}" in (directory / "sample.dat").read_text()
+    check_fit_covariance(directory, (groups, redshift, mass, fields, edges, corrected, corrected_replicas, removed), "pair")
+
+
 def check_lossless_codec(root):
     chain = np.arange(144, dtype=np.float64).reshape((1, 4, 6, 6))
     chain[:, 1] = chain[:, 0]
@@ -716,6 +767,7 @@ def main():
         check_fit_covariance(combined, measurement, "pair")
         check_fit_covariance(equal, measurement, "equal")
         check_failed_replicas(root, run, snapshot, measurement)
+        check_random_subtraction(root, run, measurement)
 
         small_measurement = CATALOG_SETTINGS.replace("n-r-bins = 7\nn-jack = 12", "n-r-bins = 1\nn-jack = 2")
         run("small", "[run]\nstage = measure\noutput = small/ESD_results.dat\n" + small_measurement)

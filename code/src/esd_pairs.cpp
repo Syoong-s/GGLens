@@ -56,8 +56,9 @@ std::vector<double> radial_edges(const Config &cfg) {
 // Function: build_pair_spools
 // Method: Restore catalog FD when enabled, fit raw all-R sources, and spool calibrated ESD pairs.
 // ==========================================
-std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
+PairSpools build_pair_spools(
     const std::vector<bcg::Lens> &lenses,
+    const std::vector<bcg::Lens> &random_lenses,
     const std::vector<std::string> &files, const bcg::ShearLayout &layout, Config &cfg,
     const bcg::ScratchSpace &scratch, std::int64_t &sources_after_cuts, MPI_Comm comm) {
     int rank = 0; MPI_Comm_rank(comm, &rank);
@@ -99,16 +100,21 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
         if (!rank) std::cout << "Fitting stellar bar before pairing" << std::endl;
         fitted = bcg::fit_star_bar(bcg::BarRows(bar_file), cfg.cuts, comm, budget);
     }
-    const auto metadata = static_cast<std::uint64_t>(cfg.n_r_bins) *
-        (bcg::lens_mask_words(lenses.size()) * sizeof(std::uint64_t) + 16384) +
-        static_cast<std::uint64_t>(lenses.size()) * 128;
+    const auto n_lenses = lenses.size() + random_lenses.size();
+    if (n_lenses > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+        throw std::runtime_error("Combined lens catalogs exceed the pair spool index limit");
+    const std::size_t n_spools = cfg.n_r_bins * (random_lenses.empty() ? 1 : 2);
+    const auto metadata = static_cast<std::uint64_t>(n_spools) *
+        (bcg::lens_mask_words(n_lenses) * sizeof(std::uint64_t) + 16384) +
+        static_cast<std::uint64_t>(n_lenses) * 128;
     if (metadata > budget / 8)
         throw std::runtime_error("Selected-lens/bin metadata exceeds run.memory-mb budget");
     const auto edges = radial_edges(cfg);
     bcg::Cosmology cosmo(cfg.cosmology.omega_m, cfg.cosmology.h);
-    std::vector<LensGeometry> geometry(lenses.size());
-    for (std::size_t i = 0; i < lenses.size(); ++i) {
-        auto &g = geometry[i]; const auto &l = lenses[i];
+    std::vector<LensGeometry> geometry(n_lenses);
+    for (std::size_t i = 0; i < n_lenses; ++i) {
+        auto &g = geometry[i];
+        const auto &l = i < lenses.size() ? lenses[i] : random_lenses[i-lenses.size()];
         g.z = l.z;
         g.chi = cosmo.chi(l.z);
         g.xyz = bcg::sky_xyz(l.ra, l.dec);
@@ -118,11 +124,15 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
     if (cfg.self_calibrate || !apertures_are_disjoint(geometry))
         matched = std::make_shared<bcg::SourceMomentStore>(scratch.path("matched_sources.bin"),
                                                            io_bytes, cfg.self_calibrate, cosmo);
-    const auto bin_write_bytes = std::min(io_bytes / 4, budget / 8 / static_cast<std::size_t>(cfg.n_r_bins));
-    std::vector<std::unique_ptr<bcg::PairStore>> bins;
-    for (int i = 0; i < cfg.n_r_bins; ++i)
-        bins.emplace_back(new bcg::PairStore(scratch.path("pairs_" + std::to_string(i) + ".bin"),
+    const auto bin_write_bytes = std::min(io_bytes / 4, budget / 8 / n_spools);
+    PairSpools spools;
+    for (int i = 0; i < cfg.n_r_bins; ++i) {
+        spools.real.emplace_back(new bcg::PairStore(scratch.path("pairs_" + std::to_string(i) + ".bin"),
             io_bytes, bin_write_bytes, lenses.size(), 1, false, matched));
+        if (!random_lenses.empty())
+            spools.random.emplace_back(new bcg::PairStore(scratch.path("random_pairs_" + std::to_string(i) + ".bin"),
+                io_bytes, bin_write_bytes, n_lenses, 1, false, matched));
+    }
     std::vector<bcg::Source> chunk; chunk.reserve(capacity);
     std::int64_t local_sources = 0;
     std::unique_ptr<SelfCalibration> selfcal;
@@ -144,10 +154,12 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
                 preorder[tree.preorder_point(i)] = static_cast<std::uint32_t>(i);
         }
         std::vector<int> candidates; candidates.reserve(chunk.size());
-        for (std::size_t li = 0; li < lenses.size(); ++li) {
-            const auto &lens = lenses[li]; const auto &geo = geometry[li];
+        for (std::size_t li = 0; li < n_lenses; ++li) {
+            const auto &geo = geometry[li];
+            const bool is_real = li < lenses.size();
+            auto &bins = is_real ? spools.real : spools.random;
             if (geo.chi <= 0) continue;
-            const double min_zp = lens.z + cfg.dzmin;
+            const double min_zp = geo.z + cfg.dzmin;
             tree.radius(geo.xyz, geo.chord, candidates);
             for (int idx : candidates) {
                 const auto &s = chunk[idx];
@@ -169,11 +181,12 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
                 const auto bin = static_cast<std::size_t>(it - edges.begin() - 1);
                 const auto lens_index = static_cast<std::int32_t>(li);
                 if (matched) {
-                    selected[idx] = 1;
+                    // Mark the union for decoding; only real matches enter self-calibration.
+                    selected[idx] |= is_real ? 3 : 1;
                     bins[bin]->append_link(block, preorder[idx], lens_index, radius);
                 } else {
                     const double phi = bcg::source_bearing(s.xyz, l, xy, cz);
-                    const double beta = bcg::Cosmology::beta(lens.z, s.zp, geo.chi, s.chi);
+                    const double beta = bcg::Cosmology::beta(geo.z, s.zp, geo.chi, s.chi);
                     bins[bin]->append(bcg::project_pair({s.g1, s.g2, s.de, s.h1, s.h2},
                                                       phi, beta, lens_index), radius);
                 }
@@ -182,7 +195,7 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
         // Preserve the original source order for the FD-bin sums.
         if (selfcal)
             for (std::size_t i = 0; i < chunk.size(); ++i)
-                if (selected[i]) selfcal->append(chunk[i]);
+                if (selected[i] & 2) selfcal->append(chunk[i]);
         if (matched) {
             for (std::size_t i = 0; i < chunk.size(); ++i) {
                 const auto idx = tree.preorder_point(i);
@@ -228,21 +241,25 @@ std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
     std::vector<bcg::Source>().swap(chunk);
     std::vector<std::uint32_t>().swap(preorder);
     std::vector<unsigned char>().swap(selected);
-    std::int64_t local_pairs = 0;
-    for (auto &bin : bins) { bin->finish(); local_pairs += bin->count; }
+    std::int64_t pair_totals[2]{};
+    for (auto &bin : spools.real) { bin->finish(); pair_totals[0] += bin->count; }
+    for (auto &bin : spools.random) { bin->finish(); pair_totals[1] += bin->count; }
     if (matched) matched->finish(std::move(geometry));
     if (selfcal) {
         cfg.calibration = selfcal->finish(comm);
         cfg.self_calibration_sources = selfcal->selected_sources();
         matched->calibrate(cfg.calibration);
     }
-    std::int64_t total_pairs = 0;
     MPI_Allreduce(&local_sources, &sources_after_cuts, 1, MPI_INT64_T, MPI_SUM, comm);
-    MPI_Allreduce(&local_pairs, &total_pairs, 1, MPI_INT64_T, MPI_SUM, comm);
+    MPI_Allreduce(MPI_IN_PLACE, pair_totals, 2, MPI_INT64_T, MPI_SUM, comm);
     if (!rank) std::cout << "Sources after cuts: " << sources_after_cuts << '\n'
-                         << "Lens-source pairs: " << total_pairs << std::endl;
+                         << "Lens-source pairs: " << pair_totals[0] << std::endl;
     if (!sources_after_cuts) throw std::runtime_error("No sources survive quality cuts");
-    if (!total_pairs) throw std::runtime_error("No lens-source pairs");
-    return bins;
+    if (!pair_totals[0]) throw std::runtime_error("No lens-source pairs");
+    if (!spools.random.empty()) {
+        if (!rank) std::cout << "Random lens-source pairs: " << pair_totals[1] << std::endl;
+        if (!pair_totals[1]) throw std::runtime_error("No random lens-source pairs");
+    }
+    return spools;
 }
 } // namespace bcg_esd

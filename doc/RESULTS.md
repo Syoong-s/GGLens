@@ -55,7 +55,9 @@ An unavailable value appears as `nan`. The table retains bins without complete j
 
 ## Refitting a measurement
 
-Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackknife-weight = equal` and `jackknife-weight = pair`, or `reduced-shear-order = 0`, `1`, and `2`. Choose a separate output directory for each fit. The current measurement format is version 3 and the chain and curve archives use version 4. Each fit records its measurement, weighting, reduced-shear order, domain limits and diagnostics, so that `pull` reproduces the fitted total and error bars using the saved choices. Current INI fit settings do not reinterpret a saved fit.
+Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackknife-weight = equal` and `jackknife-weight = pair`, or `reduced-shear-order = 0`, `1`, and `2`. Choose a separate output directory for each fit. Measurements with random centers use snapshot version 4. Other new measurements use version 3. The chain and curve archives use version 4. Each fit records its measurement, weighting, reduced-shear order, domain limits and diagnostics, so that `pull` reproduces the fitted total and error bars using the saved choices.
+
+When random subtraction is enabled, the ESD table and its error bars use the real-minus-random signal. The table comments list the random estimates and pair counts by radial bin. The snapshot preserves both sets of measurements and deletion replicas so fit and pull can reconstruct the correction.
 
 Legacy version 2 measurements are usable with an explicit uncorrected fit. Legacy version 3 fit archives remain readable by `pull` as historical uncorrected results. A corrected fit needs a new measurement with valid saved response coefficients. The eight data columns are unchanged: `ESD_meas` remains the measured PDF-SYM proxy, while correction is applied to the model. Response coefficients and the saved fit mode appear in comment lines.
 

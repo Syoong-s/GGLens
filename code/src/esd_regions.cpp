@@ -74,7 +74,8 @@ std::vector<int> spherical_regions(const std::vector<Point> &points, int regions
     const auto [begin, end] = bcg::partition(points.size(), rank, ranks);
     std::vector<int> local(end - begin, -1);
     std::vector<double> sums(4 * regions);
-    for (int iteration = 0; iteration < 32; ++iteration) {
+    constexpr int max_iterations = 32;
+    for (int iteration = 0; iteration < max_iterations; ++iteration) {
         int changed = 0;
         std::fill(sums.begin(), sums.end(), 0);
         for (auto i = begin; i < end; ++i) {
@@ -87,7 +88,8 @@ std::vector<int> spherical_regions(const std::vector<Point> &points, int regions
         }
         MPI_Allreduce(MPI_IN_PLACE, sums.data(), 4 * regions, MPI_DOUBLE, MPI_SUM, comm);
         MPI_Allreduce(MPI_IN_PLACE, &changed, 1, MPI_INT, MPI_MAX, comm);
-        if (!changed) break;
+        // Keep the centers used for the accepted labels, including at the iteration limit.
+        if (!changed || iteration + 1 == max_iterations) break;
         for (int r = 0; r < regions; ++r) {
             const auto *sum = sums.data() + 4*r;
             const double norm = std::hypot(sum[0], sum[1], sum[2]);
@@ -172,7 +174,7 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
     sample.redshift /= sample.n_lenses;
 
     const int requested = std::min(cfg.n_jack, static_cast<int>(sample.n_lenses));
-    std::vector<Point> centers;
+    auto &centers = stack.region_centers;
     const auto labels = spherical_regions(points, requested, centers, comm);
     sample.regions = 1 + *std::max_element(labels.begin(), labels.end());
     if (sample.regions < 2) throw std::runtime_error("Lens sky positions cannot form jackknife regions");
@@ -209,6 +211,20 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
     }
     stack.photometry_selected = report_photometry ? static_cast<std::int64_t>(reliable) : -1;
     stack.groups_per_region = std::move(counts);
+    return stack;
+}
+
+// ==========================================
+// Function: make_random_stack
+// Method: Use the same spherical Voronoi cells and lens-index offset as the real stack.
+// ==========================================
+LensStack make_random_stack(const std::vector<bcg::Lens> &random_lenses, const LensStack &real_stack) {
+    LensStack stack;
+    stack.sample.regions = real_stack.sample.regions;
+    stack.labels.resize(real_stack.labels.size(), -1);
+    stack.labels.reserve(stack.labels.size() + random_lenses.size());
+    for (const auto &lens : random_lenses)
+        stack.labels.push_back(nearest_region(bcg::sky_xyz(lens.ra, lens.dec), real_stack.region_centers));
     return stack;
 }
 } // namespace bcg_esd

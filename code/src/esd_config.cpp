@@ -209,6 +209,11 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.pdf-search-scale", &c.pdf_search_scale},
         {"measurement.jackknife-weight", &c.jackknife_weight},
         {"measurement.jackknife-max-failed", &c.jackknife_max_failed},
+        {"random_catalog.enabled", &c.random_catalog.enabled},
+        {"random_catalog.path", &c.random_catalog.path},
+        {"random_catalog.ra", &c.random_catalog.ra},
+        {"random_catalog.dec", &c.random_catalog.dec},
+        {"random_catalog.zp", &c.random_catalog.zp},
         {"group_columns.id", &group.id},
         {"group_columns.redshift", &group.redshift},
         {"group_columns.log-halo-mass", &group.halo_mass},
@@ -263,7 +268,7 @@ void apply_ini(Config &c, const std::string &text) {
     };
     const std::unordered_set<std::string> sections{
         "run", "measurement", "group_columns", "galaxy_columns", "member_columns",
-        "calibration", "shear_columns", "external_columns", "cut", "fit", "plots"
+        "calibration", "shear_columns", "external_columns", "cut", "fit", "plots", "random_catalog"
     };
     std::unordered_set<std::string> seen;
     std::istringstream input(text);
@@ -349,6 +354,10 @@ void apply_ini(Config &c, const std::string &text) {
 // Method: Check the settings used by catalog ingestion and measurement.
 // ==========================================
 void validate_measurement_config(Config &c) {
+    const auto &random = c.random_catalog;
+    if (random.enabled && (random.path.empty() || random.ra < 1 || random.dec < 1 || random.zp < 1 ||
+            random.ra == random.dec || random.ra == random.zp || random.dec == random.zp))
+        throw std::runtime_error("[random_catalog] requires a path and three distinct positive column indices (ra, dec, zp)");
     if (!c.self_calibrate) c.calibration.validate();
     if (c.reduced_shear_diagnostics && !c.reduced_shear_response)
         throw std::runtime_error("measurement.reduced-shear-diagnostics requires reduced-shear-response=true");

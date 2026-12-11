@@ -71,12 +71,22 @@ void require_reduced_shear_responses(const Measurement &measurement, const std::
 
 // ==========================================
 // Function: from_measurement
-// Method: Rebuild fitted bins and tolerance diagnostics from the saved replicas.
+// Method: Subtract the matched random estimates before building the covariance and selecting bins.
 // ==========================================
 FitInput from_measurement(Measurement &measurement, const path &source, JackknifeWeight weight,
                           int max_failed, bool diagonal_only) {
     measurement.weight = weight;
     auto &bins = measurement.bins;
+    for (std::size_t i = 0; i < measurement.random_bins.size(); ++i) {
+        const auto &random = measurement.random_bins[i];
+        auto &real = bins[i];
+        real.measured -= random.measured;
+        real.cross -= random.cross;
+        for (std::size_t r = 0; r < real.tangential_replicas.size(); ++r) {
+            real.tangential_replicas[r] -= random.tangential_replicas[r];
+            real.cross_replicas[r] -= random.cross_replicas[r];
+        }
+    }
     const auto covariance = jackknife_covariance(bins, measurement.metadata.sample.regions, weight,
                                                   max_failed, diagonal_only);
     FitInput input;

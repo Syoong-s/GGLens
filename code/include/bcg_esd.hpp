@@ -18,6 +18,12 @@ struct CosmologyParameters {
     double neutrino_mass = defaults::neutrino_mass;
 };
 
+struct RandomCatalog {
+    bool enabled = false;
+    std::string path;
+    int ra = 1, dec = 2, zp = 3;
+};
+
 // ==========================================
 // Structure: Config
 // Method: Start from compiled defaults and retain the runtime overrides and effective calibration.
@@ -57,6 +63,7 @@ struct Config {
     std::string fit_plot = defaults::fit_plot, plot_title = defaults::plot_title;
     std::string posterior_plot, fd_plot;
     bcg::LensColumns lens_columns = defaults::lens_columns;
+    RandomCatalog random_catalog;
     bcg::ShearColumns shear_columns; // int-* and ext-* mappings in the combined catalog.
     bcg::Cuts cuts;
     bcg::ShearCalibration calibration = defaults::calibration;
@@ -87,6 +94,7 @@ struct MatchedGroupStats {
 };
 struct LensStack {
     std::vector<int> labels;
+    std::vector<std::array<double, 3>> region_centers;
     LensSummary sample;
     MatchedGroupStats matched_groups;
     std::vector<int> groups_per_region;
@@ -140,6 +148,8 @@ struct FitInput {
 struct Measurement {
     FitInput::Metadata metadata;
     std::vector<Result> bins;
+    std::vector<Result> random_bins;
+    std::int64_t random_lenses = 0;
     std::vector<int> groups_per_region;
     JackknifeWeight weight = JackknifeWeight::pair;
     bcg::ShearCalibration calibration;
@@ -164,14 +174,20 @@ Stage parse_stage(const std::string &name);
 Config load_config(const char *ini_path, MPI_Comm comm, const char *stage_override = nullptr);
 void validate_cosmology(const CosmologyParameters &cosmology);
 std::vector<bcg::Lens> load_lenses(const Config &cfg, MPI_Comm comm);
+std::vector<bcg::Lens> load_random_lenses(const Config &cfg, MPI_Comm comm);
 LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
                           const std::vector<std::unique_ptr<bcg::PairStore>> &bins,
                           const Config &cfg, MPI_Comm comm);
 std::vector<double> radial_edges(const Config &cfg);
-std::vector<std::unique_ptr<bcg::PairStore>> build_pair_spools(
-    const std::vector<bcg::Lens> &lenses, const std::vector<std::string> &files,
+struct PairSpools {
+    std::vector<std::unique_ptr<bcg::PairStore>> real, random;
+};
+PairSpools build_pair_spools(
+    const std::vector<bcg::Lens> &lenses, const std::vector<bcg::Lens> &random_lenses,
+    const std::vector<std::string> &files,
     const bcg::ShearLayout &layout, Config &cfg,
     const bcg::ScratchSpace &scratch, std::int64_t &sources_after_cuts, MPI_Comm comm);
+LensStack make_random_stack(const std::vector<bcg::Lens> &random_lenses, const LensStack &real_stack);
 Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
                    const Config &cfg, MPI_Comm comm, const std::string &response_diagnostic_path = {});
 Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight,

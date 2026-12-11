@@ -7,6 +7,72 @@ namespace bcg_esd {
 namespace {
 constexpr char magic[] = "FQESDMEA";
 constexpr std::uint32_t version = 3;
+constexpr std::uint32_t random_version = 4;
+
+// ==========================================
+// Function: write_random_bin
+// Method: Append the separately measured random signal and its deletion statistics.
+// ==========================================
+void write_random_bin(bcg::archive::Writer &out, const Result &bin, int regions) {
+    out.put(bin.effective);
+    out.put(bin.count);
+    out.put(bin.measured);
+    out.put(bin.cross);
+    out.write(bin.tangential_replicas.data(), regions);
+    out.write(bin.cross_replicas.data(), regions);
+    out.write(bin.removed_pairs.data(), regions);
+    for (const auto &component : bin.pdf_status)
+        for (const auto status : component) out.put(static_cast<std::uint8_t>(status));
+}
+
+// ==========================================
+// Function: read_random_bin
+// Method: Restore the random counterpart with the real bin's radial edges.
+// ==========================================
+Result read_random_bin(bcg::archive::Reader &in, const Result &real, int regions) {
+    Result bin;
+    bin.low = real.low;
+    bin.high = real.high;
+    bin.effective = in.get<double>();
+    bin.count = in.get<std::int64_t>();
+    bin.measured = in.get<double>();
+    bin.cross = in.get<double>();
+    bin.tangential_replicas.resize(regions);
+    bin.cross_replicas.resize(regions);
+    bin.removed_pairs.resize(regions);
+    in.read(bin.tangential_replicas.data(), regions);
+    in.read(bin.cross_replicas.data(), regions);
+    in.read(bin.removed_pairs.data(), regions);
+    for (auto &component : bin.pdf_status) {
+        component.resize(regions+1);
+        for (auto &status : component) status = static_cast<bcg::PdfStatus>(in.get<std::uint8_t>());
+    }
+    return bin;
+}
+
+// ==========================================
+// Function: validate_replicas
+// Method: Verify pair counts and PDF statuses against serialized estimates.
+// ==========================================
+void validate_replicas(const Result &bin, unsigned regions) {
+    if (bin.count < 0) throw std::runtime_error("Invalid lens–source pair count");
+    auto remaining = bin.count;
+    for (auto removed : bin.removed_pairs) {
+        if (removed < 0 || removed > remaining) throw std::runtime_error("Invalid removed pair count");
+        remaining -= removed;
+    }
+    if (remaining) throw std::runtime_error("Jackknife counts do not sum to the radial pair count");
+    for (int c = 0; c < 2; ++c) {
+        const auto &replicas = c ? bin.cross_replicas : bin.tangential_replicas;
+        for (unsigned s = 0; s <= regions; ++s) {
+            const auto status = bin.pdf_status[c][s];
+            const auto value = s ? replicas[s-1] : (c ? bin.cross : bin.measured);
+            if (status > bcg::PdfStatus::invalid_curve ||
+                ((status == bcg::PdfStatus::valid) != std::isfinite(value)))
+                throw std::runtime_error("Invalid PDF fit status");
+        }
+    }
+}
 
 void write_response(bcg::archive::Writer &out, const bcg::ReducedShearResponse &r, int regions) {
     out.put(static_cast<std::uint8_t>(r.status));
@@ -82,13 +148,20 @@ std::string calibration_summary(const Measurement &measurement) {
 }
 } // namespace
 
+// ==========================================
+// Function: write_measurement
+// Method: Keep the existing snapshot format unless random measurements need an appended section.
+// ==========================================
 void write_measurement(const bcg::fs::path &path, const Measurement &m) {
+    const bool has_random = !m.random_bins.empty();
+    if (has_random ? (m.random_lenses <= 0 || m.random_bins.size() != m.bins.size()) : m.random_lenses != 0)
+        throw std::runtime_error("Inconsistent random measurement dimensions");
     bcg::archive::publish(path, [&](const auto &temporary) {
         bcg::archive::Writer out(temporary);
         const auto &[center, cosmology, sample, radial_bins] = m.metadata;
         const auto &cal = m.calibration;
         out.write(magic, sizeof(magic) - 1);
-        out.put(version);
+        out.put(has_random ? random_version : version);
         out.put(static_cast<std::uint32_t>(center));
         out.put(static_cast<std::uint32_t>(radial_bins));
         out.put(static_cast<std::uint32_t>(sample.regions));
@@ -125,10 +198,18 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
                 for (auto status : component) out.put(static_cast<std::uint8_t>(status));
         }
         for (const auto &bin : m.bins) write_response(out, bin.reduced_shear, sample.regions);
+        if (has_random) {
+            out.put(m.random_lenses);
+            for (const auto &bin : m.random_bins) write_random_bin(out, bin, sample.regions);
+        }
         out.seal();
     });
 }
 
+// ==========================================
+// Function: read_measurement
+// Method: Load legacy snapshots and verify the optional random measurements in newer snapshots.
+// ==========================================
 Measurement read_measurement(const bcg::fs::path &path) {
     try {
         bcg::archive::Reader in(path);
@@ -137,9 +218,9 @@ Measurement read_measurement(const bcg::fs::path &path) {
         if (std::string(prefix, sizeof(prefix)) != magic)
             throw std::runtime_error("Unsupported measurement snapshot format");
         const auto saved_version = in.get<std::uint32_t>();
-        if (saved_version != 2 && saved_version != version)
+        if (saved_version != 2 && saved_version != version && saved_version != random_version)
             throw std::runtime_error("Unsupported measurement snapshot version " + std::to_string(saved_version) +
-                " (expected " + std::to_string(version) + "). Rerun the measure stage with this binary.");
+                " (expected 2–" + std::to_string(random_version) + "). Rerun the measure stage with this binary.");
         const auto center = in.get<std::uint32_t>();
         const auto n = in.get<std::uint32_t>();
         const auto regions = in.get<std::uint32_t>();
@@ -231,31 +312,26 @@ Measurement read_measurement(const bcg::fs::path &path) {
         }
         if (saved_version >= 3)
             for (auto &bin : m.bins) bin.reduced_shear = read_response(in, sample.regions);
-        m.id = in.verify();
-        for (const auto &bin : m.bins) {
-            auto remaining = bin.count;
-            for (auto removed : bin.removed_pairs) {
-                if (removed < 0 || removed > remaining) throw std::runtime_error("Invalid removed pair count");
-                remaining -= removed;
-            }
-            if (remaining) throw std::runtime_error("Jackknife counts do not sum to the radial pair count");
-            for (int c = 0; c < 2; ++c) {
-                const auto &replicas = c ? bin.cross_replicas : bin.tangential_replicas;
-                for (unsigned s = 0; s <= regions; ++s) {
-                    const auto status = bin.pdf_status[c][s];
-                    const auto value = s ? replicas[s-1] : (c ? bin.cross : bin.measured);
-                    if (status > bcg::PdfStatus::invalid_curve ||
-                        ((status == bcg::PdfStatus::valid) != std::isfinite(value)))
-                        throw std::runtime_error("Invalid PDF fit status");
-                }
-            }
+        if (saved_version == random_version) {
+            if (in.remaining() != 16 + n*(34 + 26ULL*regions))
+                throw std::runtime_error("Invalid random measurement snapshot length");
+            m.random_lenses = in.get<std::int64_t>();
+            if (m.random_lenses <= 0) throw std::runtime_error("Invalid random lens count");
+            for (const auto &bin : m.bins) m.random_bins.push_back(read_random_bin(in, bin, sample.regions));
         }
+        m.id = in.verify();
+        for (const auto &bin : m.bins) validate_replicas(bin, regions);
+        for (const auto &bin : m.random_bins) validate_replicas(bin, regions);
         return m;
     } catch (const std::exception &error) {
         throw std::runtime_error("Invalid ESD measurement " + path.string() + ": " + error.what());
     }
 }
 
+// ==========================================
+// Function: format_esd_table
+// Method: Export corrected ESD columns with the independently measured random signal in comments.
+// ==========================================
 std::string format_esd_table(const Measurement &m, const std::string &source) {
     const auto &[center, cosmology, sample, radial_bins] = m.metadata;
     std::ostringstream out;
@@ -272,6 +348,14 @@ std::string format_esd_table(const Measurement &m, const std::string &source) {
     if (m.calibration_sources >= 0)
         out << "# Self-calibration: Cartesian unique all-R union, sources=" << m.calibration_sources
             << ", FD interval=[" << -m.fd_limit << ',' << m.fd_limit << "], bins=" << m.fd_bins << '\n';
+    if (m.random_lenses) {
+        out << "# random_subtraction=true random_lenses=" << m.random_lenses << '\n';
+        for (std::size_t i = 0; i < m.random_bins.size(); ++i) {
+            const auto &bin = m.random_bins[i];
+            out << "# random bin=" << i+1 << " pairs=" << bin.count << " ESD=" << bin.measured
+                << " cross=" << bin.cross << '\n';
+        }
+    }
     out << "# ESD_meas is the PDF-SYM reduced-shear proxy; model-side correction uses saved response moments.\n";
     out << "# reduced_shear_response_method=pdf-sym-boundary-knn-v1 (snapshot v3; missing in v2)\n";
     for (std::size_t i = 0; i < m.bins.size(); ++i) {
