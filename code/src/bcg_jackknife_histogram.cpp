@@ -301,6 +301,7 @@ std::vector<ReplicaCosts> replica_chi2(const PairStore &pairs, const std::vector
             const int c = jobs[j].component;
             histograms[j].add_total(value[c], response[c]);
         }
+        if (pdf.removed.empty()) return;
         for (int c = 0; c < 2; ++c) {
             const auto [j,row] = omitted[c][labels[p.lens]];
             if (j >= 0) histograms[j].add_omitted(row, value[c], response[c]);

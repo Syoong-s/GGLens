@@ -214,6 +214,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.jackknife-weight", &c.jackknife_weight},
         {"measurement.jackknife-max-failed", &c.jackknife_max_failed},
         {"random_catalog.enabled", &c.random_catalog.enabled},
+        {"random_catalog.jackknife", &c.random_catalog.jackknife},
         {"random_catalog.path", &c.random_catalog.path},
         {"random_catalog.ra", &c.random_catalog.ra},
         {"random_catalog.dec", &c.random_catalog.dec},

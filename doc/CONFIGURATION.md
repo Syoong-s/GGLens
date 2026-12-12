@@ -44,17 +44,20 @@ Use matching cosmology settings when comparing samples. The defaults are `omega-
 
 ## Random lens catalog
 
-Set `[random_catalog] enabled = true` during measurement to subtract the random-center tangential and cross ESD, including each Jackknife replica. The random catalog should use the real lens sample's angular coverage and redshift distribution. The input is whitespace-delimited with optional blank lines and `#` comments. Both catalogs use the same shear cuts, calibration, radial bins, and sky regions.
+Set `enabled = true` in `[random_catalog]` during measurement to subtract the full random tangential and cross ESD from the full lens signal. The random catalog should use the real lens sample's angular coverage and redshift distribution. The input is whitespace-delimited with optional blank lines and `#` comments. Both catalogs use the same shear cuts, calibration and radial bins.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Measure the supplied random centers and save their estimates with the measurement. |
+| `jackknife` | `true` | Delete the same sky region from both catalogs in each replica. Set to `false` to measure the full random catalog once per radial bin and reuse that value in every replica. Ignored when `enabled = false`. |
 | `path` | unset | Random catalog path, relative to the launch directory when supplied as a relative path. |
 | `ra` | `1` | One-based right ascension column in degrees, in the range `[0, 360]`. |
 | `dec` | `2` | One-based declination column in degrees. |
 | `zp` | `3` | One-based lens redshift column. Rows are selected in `[z-min, z-max)`. |
 
-Fit and pull recover the correction from the measurement snapshot. For pair-weighted covariance, the deletion weights come from the real lens sample. The fit's lens summary and reduced-shear response also come from the real lens sample.
+With `jackknife = true`, each replica uses `L(-i) - R(-i)`. With `jackknife = false`, it uses `L(-i) - R(full)`. The fixed offset cancels from the covariance, leaving the real-lens covariance. This saves the random deletion fits and omits the random variance and lens–random cross-covariance. Error bars can change, especially at large radii. Pair weights, the lens summary and the reduced-shear response always come from real lenses.
+
+The measurement snapshot records the choice. Rerun `measure` or `all` to switch modes. Separate `fit` and `pull` runs use the saved mode and do not need the random catalog.
 
 ## Single group table columns
 

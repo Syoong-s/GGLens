@@ -59,7 +59,7 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
         throw std::runtime_error("PDF/response work arrays exceed run.memory-mb budget");
     const auto cache_bytes = budget / 2 - static_cast<std::size_t>(working_bytes);
     pairs.prepare_scan(pairs.indexed() ? std::min(cache_bytes, budget / 8) : cache_bytes);
-    auto pdf = bcg::prepare_replica_pdf(pairs, stack.labels, regions, cfg.pdf_bins, comm);
+    auto pdf = bcg::prepare_replica_pdf(pairs, stack.labels, regions, out.count, cfg.pdf_bins, comm);
     const auto estimates = bcg::fit_replica_pdf(pairs, stack.labels, pdf, cfg.pdf_search_scale, comm);
     if (cfg.reduced_shear_response)
         out.reduced_shear = bcg::measure_reduced_shear_response(pairs,stack.labels,pdf.edges[0][0],
@@ -85,7 +85,7 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
         if (rank == 0 && invalid) std::cout << "  " << (c ? "Cross" : "Tangential")
             << " invalid PDF fits: " << invalid << '/' << status.size() << '\n';
     }
-    if (!rank) {
+    if (!rank && regions > 0) {
         const auto limits = std::minmax_element(out.removed_pairs.begin(), out.removed_pairs.end());
         std::cout << "  Pairs removed per region: " << *limits.first << " to " << *limits.second << std::endl;
         if (cfg.reduced_shear_response) {

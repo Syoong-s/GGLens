@@ -8,12 +8,17 @@ namespace {
 constexpr char magic[] = "FQESDMEA";
 constexpr std::uint32_t version = 3;
 constexpr std::uint32_t random_version = 4;
+constexpr std::uint32_t fixed_random_version = 5; // Only full random values and their PDF statuses.
 
 // ==========================================
 // Function: write_random_bin
 // Method: Append the separately measured random signal and its deletion statistics.
 // ==========================================
-void write_random_bin(bcg::archive::Writer &out, const Result &bin, int regions) {
+void write_random_bin(bcg::archive::Writer &out, const Result &bin, std::size_t regions) {
+    if (bin.tangential_replicas.size() != regions || bin.cross_replicas.size() != regions ||
+        bin.removed_pairs.size() != regions || bin.pdf_status[0].size() != regions + 1 ||
+        bin.pdf_status[1].size() != regions + 1)
+        throw std::runtime_error("Inconsistent random jackknife dimensions");
     out.put(bin.effective);
     out.put(bin.count);
     out.put(bin.measured);
@@ -61,7 +66,7 @@ void validate_replicas(const Result &bin, unsigned regions) {
         if (removed < 0 || removed > remaining) throw std::runtime_error("Invalid removed pair count");
         remaining -= removed;
     }
-    if (remaining) throw std::runtime_error("Jackknife counts do not sum to the radial pair count");
+    if (regions && remaining) throw std::runtime_error("Jackknife counts do not sum to the radial pair count");
     for (int c = 0; c < 2; ++c) {
         const auto &replicas = c ? bin.cross_replicas : bin.tangential_replicas;
         for (unsigned s = 0; s <= regions; ++s) {
@@ -161,7 +166,8 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
         const auto &[center, cosmology, sample, radial_bins] = m.metadata;
         const auto &cal = m.calibration;
         out.write(magic, sizeof(magic) - 1);
-        out.put(has_random ? random_version : version);
+        const auto random_format = m.random_jackknife ? random_version : fixed_random_version;
+        out.put(has_random ? random_format : version);
         out.put(static_cast<std::uint32_t>(center));
         out.put(static_cast<std::uint32_t>(radial_bins));
         out.put(static_cast<std::uint32_t>(sample.regions));
@@ -200,7 +206,8 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
         for (const auto &bin : m.bins) write_response(out, bin.reduced_shear, sample.regions);
         if (has_random) {
             out.put(m.random_lenses);
-            for (const auto &bin : m.random_bins) write_random_bin(out, bin, sample.regions);
+            const int random_regions = m.random_jackknife ? sample.regions : 0;
+            for (const auto &bin : m.random_bins) write_random_bin(out, bin, random_regions);
         }
         out.seal();
     });
@@ -218,9 +225,9 @@ Measurement read_measurement(const bcg::fs::path &path) {
         if (std::string(prefix, sizeof(prefix)) != magic)
             throw std::runtime_error("Unsupported measurement snapshot format");
         const auto saved_version = in.get<std::uint32_t>();
-        if (saved_version != 2 && saved_version != version && saved_version != random_version)
+        if (saved_version < 2 || saved_version > fixed_random_version)
             throw std::runtime_error("Unsupported measurement snapshot version " + std::to_string(saved_version) +
-                " (expected 2–" + std::to_string(random_version) + "). Rerun the measure stage with this binary.");
+                " (expected 2–" + std::to_string(fixed_random_version) + "). Rerun the measure stage with this binary.");
         const auto center = in.get<std::uint32_t>();
         const auto n = in.get<std::uint32_t>();
         const auto regions = in.get<std::uint32_t>();
@@ -312,16 +319,18 @@ Measurement read_measurement(const bcg::fs::path &path) {
         }
         if (saved_version >= 3)
             for (auto &bin : m.bins) bin.reduced_shear = read_response(in, sample.regions);
-        if (saved_version == random_version) {
-            if (in.remaining() != 16 + n*(34 + 26ULL*regions))
+        if (saved_version == random_version || saved_version == fixed_random_version) {
+            m.random_jackknife = saved_version == random_version;
+            const auto random_regions = m.random_jackknife ? regions : 0;
+            if (in.remaining() != 16 + n*(34 + 26ULL*random_regions))
                 throw std::runtime_error("Invalid random measurement snapshot length");
             m.random_lenses = in.get<std::int64_t>();
             if (m.random_lenses <= 0) throw std::runtime_error("Invalid random lens count");
-            for (const auto &bin : m.bins) m.random_bins.push_back(read_random_bin(in, bin, sample.regions));
+            for (const auto &bin : m.bins) m.random_bins.push_back(read_random_bin(in, bin, random_regions));
         }
         m.id = in.verify();
         for (const auto &bin : m.bins) validate_replicas(bin, regions);
-        for (const auto &bin : m.random_bins) validate_replicas(bin, regions);
+        for (const auto &bin : m.random_bins) validate_replicas(bin, m.random_jackknife ? regions : 0);
         return m;
     } catch (const std::exception &error) {
         throw std::runtime_error("Invalid ESD measurement " + path.string() + ": " + error.what());
@@ -349,7 +358,8 @@ std::string format_esd_table(const Measurement &m, const std::string &source) {
         out << "# Self-calibration: Cartesian unique all-R union, sources=" << m.calibration_sources
             << ", FD interval=[" << -m.fd_limit << ',' << m.fd_limit << "], bins=" << m.fd_bins << '\n';
     if (m.random_lenses) {
-        out << "# random_subtraction=true random_lenses=" << m.random_lenses << '\n';
+        out << "# random_subtraction=true random_lenses=" << m.random_lenses << '\n'
+            << "# random_jackknife=" << (m.random_jackknife ? "true" : "false") << '\n';
         for (std::size_t i = 0; i < m.random_bins.size(); ++i) {
             const auto &bin = m.random_bins[i];
             out << "# random bin=" << i+1 << " pairs=" << bin.count << " ESD=" << bin.measured

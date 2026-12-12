@@ -13,15 +13,19 @@ std::array<std::vector<PdfSearchInterval>, 2> replica_intervals(const PairStore 
     const std::vector<int> &labels, std::size_t size, double search_scale, MPI_Comm comm) {
     if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()) / 6)
         throw std::runtime_error("PDF initial-moment MPI count overflow");
+    // The full sample always contributes. A deletion slot exists only for a partitioned stack.
+    const auto for_slots = [&](const PairRecord &p, auto add) {
+        add(std::size_t{0});
+        if (size > 1) add(static_cast<std::size_t>(labels[p.lens]) + 1);
+    };
     std::vector<long double> sums(4 * size, 0);
     pairs.scan([&](const PairRecord &p) {
-        const std::size_t region = static_cast<std::size_t>(labels[p.lens]) + 1;
         const double value[] = {p.gt, p.gx}, response[] = {p.det, p.dex};
-        for (int c = 0; c < 2; ++c) for (const std::size_t s : {std::size_t{0}, region}) {
+        for (int c = 0; c < 2; ++c) for_slots(p, [&](std::size_t s) {
             const auto at = 2 * (c * size + s);
             sums[at] += value[c];
             sums[at+1] += response[c];
-        }
+        });
     });
     MPI_Allreduce(MPI_IN_PLACE, sums.data(), static_cast<int>(sums.size()), MPI_LONG_DOUBLE, MPI_SUM, comm);
     std::array<long double, 2> reference{};
@@ -42,17 +46,16 @@ std::array<std::vector<PdfSearchInterval>, 2> replica_intervals(const PairStore 
     }
     std::vector<long double> moments(6 * size, 0);
     pairs.scan([&](const PairRecord &p) {
-        const std::size_t region = static_cast<std::size_t>(labels[p.lens]) + 1;
         const double value[] = {p.gt, p.gx}, response[] = {p.det, p.dex};
         for (int c = 0; c < 2; ++c) {
             const long double d = response[c];
             const long double residual = std::fma(-reference[c], d, static_cast<long double>(value[c]));
-            for (const std::size_t s : {std::size_t{0}, region}) {
+            for_slots(p, [&](std::size_t s) {
                 const auto at = 3 * (c * size + s);
                 moments[at] += residual * residual;
                 moments[at+1] += residual * d;
                 moments[at+2] += d * d;
-            }
+            });
         }
     });
     MPI_Allreduce(MPI_IN_PLACE, moments.data(), static_cast<int>(moments.size()), MPI_LONG_DOUBLE, MPI_SUM, comm);

@@ -31,8 +31,9 @@ struct PdfTrials {
 };
 using ReplicaCosts = std::vector<std::vector<double>>;
 
+// With zero regions, only slot 0 is evaluated. No pair labels are needed.
 ReplicaPdf prepare_replica_pdf(const PairStore &pairs, const std::vector<int> &labels,
-                               int regions, int boundaries, MPI_Comm comm);
+                               int regions, std::int64_t total, int boundaries, MPI_Comm comm);
 std::vector<ReplicaCosts> replica_chi2(const PairStore &pairs, const std::vector<int> &labels,
                                       const ReplicaPdf &pdf, const std::vector<PdfTrials> &jobs,
                                       MPI_Comm comm);

@@ -71,7 +71,7 @@ void require_reduced_shear_responses(const Measurement &measurement, const std::
 
 // ==========================================
 // Function: from_measurement
-// Method: Subtract the matched random estimates before building the covariance and selecting bins.
+// Method: Subtract matched or fixed random estimates before forming the covariance.
 // ==========================================
 FitInput from_measurement(Measurement &measurement, const path &source, JackknifeWeight weight,
                           int max_failed, bool diagonal_only) {
@@ -83,8 +83,8 @@ FitInput from_measurement(Measurement &measurement, const path &source, Jackknif
         real.measured -= random.measured;
         real.cross -= random.cross;
         for (std::size_t r = 0; r < real.tangential_replicas.size(); ++r) {
-            real.tangential_replicas[r] -= random.tangential_replicas[r];
-            real.cross_replicas[r] -= random.cross_replicas[r];
+            real.tangential_replicas[r] -= measurement.random_jackknife ? random.tangential_replicas[r] : random.measured;
+            real.cross_replicas[r] -= measurement.random_jackknife ? random.cross_replicas[r] : random.cross;
         }
     }
     const auto covariance = jackknife_covariance(bins, measurement.metadata.sample.regions, weight,

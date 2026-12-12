@@ -94,7 +94,7 @@ def load_measurement(path, with_response=False, with_random=False):
     data = path.read_bytes()
     header = struct.Struct("<8s4I8d3q3I5d")
     (magic, version, center, n, regions, z, stellar_mass, *fields) = header.unpack_from(data)
-    assert magic == b"FQESDMEA" and version in (3, 4) and center == 0
+    assert magic == b"FQESDMEA" and version in (3, 4, 5) and center == 0
     weight, = struct.unpack_from("<I", data, header.size)
     assert weight in (0, 1)
     groups = np.frombuffer(data, dtype="<u4", count=regions, offset=header.size + 4)
@@ -128,15 +128,20 @@ def load_measurement(path, with_response=False, with_random=False):
         response.append(dict(status=status, constant_beta=bool(constant), pilot_count=pilot_count,
                              bandwidths=bandwidths, replicas=coefficients, **dict(zip(names, values))))
     random_data = None
-    if version == 4:
+    if version in (4, 5):
+        random_regions = regions if version == 4 else 0
         random_lenses, = struct.unpack_from("<q", data, offset)
         offset += 8
-        random_type = np.dtype(row_type.descr + [("replicas", "<f8", (2, regions)),
-                                                ("removed", "<i8", regions), ("status", "u1", (2, regions+1))])
+        random_type = np.dtype(row_type.descr + [("replicas", "<f8", (2, random_regions)),
+                                                ("removed", "<i8", (random_regions,)),
+                                                ("status", "u1", (2, random_regions+1))])
         random = np.frombuffer(data, dtype=random_type, count=n, offset=offset)
         offset += random.nbytes
         assert random_lenses > 0
-        np.testing.assert_array_equal(random["removed"].sum(axis=1), random["count"])
+        if random_regions:
+            np.testing.assert_array_equal(random["removed"].sum(axis=1), random["count"])
+        for c, name in enumerate(("tangential", "cross")):
+            np.testing.assert_array_equal(random["status"][:, c, 0] == 0, np.isfinite(random[name]))
         np.testing.assert_array_equal(random["status"][:, :, 1:] == 0, np.isfinite(random["replicas"]))
         random_data = random_lenses, random
     assert len(data) == offset + 8
@@ -612,27 +617,59 @@ def check_random_subtraction(root, run, measurement):
     random_path.write_text("# zp dec ra\n" + "".join(f".36 {row.split()[2]} {row.split()[1]}\n" for row in galaxies))
     run_settings = "[run]\noutput-dir = random\noutput = sample.dat\n"
     measure = run_settings + CATALOG_SETTINGS + f"[random_catalog]\nenabled = true\npath = {random_path}\nra = 3\ndec = 2\nzp = 1\n"
+    run("random-bad", measure + "jackknife = sometimes\n", "--stage", "measure", error="expected true/false")
     run("random-measure", measure, "--stage", "measure")
-    directory = root / "random"
-    measured = load_measurement(measurement_path(directory), with_random=True)
-    groups, redshift, mass, fields, edges, rows, replicas, removed, random_data = measured
-    random_lenses, random = random_data
-    assert random_lenses == len(galaxies)
-    for field in rows.dtype.names:
-        np.testing.assert_array_equal(rows[field], measurement[5][field])
-    np.testing.assert_array_equal(replicas, measurement[6])
-    corrected = rows.copy()
-    corrected["tangential"] -= random["tangential"]
-    corrected["cross"] -= random["cross"]
-    corrected_replicas = replicas - random["replicas"].transpose(1, 0, 2)
-    random_path.unlink()
-    run("random-fit", run_settings + FIT_SETTINGS, "--stage", "fit")
-    run("random-pull", run_settings + FIT_SETTINGS, "--stage", "pull")
-    table = np.loadtxt(directory / "sample.dat")
-    np.testing.assert_array_equal(table[:, 4], corrected["tangential"])
-    np.testing.assert_array_equal(table[:, 6], corrected["cross"])
-    assert f"# random_subtraction=true random_lenses={random_lenses}" in (directory / "sample.dat").read_text()
-    check_fit_covariance(directory, (groups, redshift, mass, fields, edges, corrected, corrected_replicas, removed), "pair")
+    full_path = measurement_path(root / "random")
+    default_snapshot = full_path.read_bytes()
+    run("random-explicit", measure + "jackknife = true\n", "--stage", "measure")
+    assert full_path.read_bytes() == default_snapshot
+    assert struct.unpack_from("<I", default_snapshot, 8)[0] == 4
+    fixed_settings = measure.replace("output-dir = random", "output-dir = fixed") + "jackknife = false\n"
+    log = run("random-fixed", fixed_settings, "--stage", "measure")
+    assert "Random jackknife: fixed full random ESD" in log
+    fixed_path = measurement_path(root / "fixed")
+    assert struct.unpack_from("<I", fixed_path.read_bytes(), 8)[0] == 5
+    random_path.unlink()  # Fit and pull must recover the selected mode without a catalog or INI override.
+
+    for name in ("random", "fixed"):
+        directory = root / name
+        measured = load_measurement(measurement_path(directory), with_random=True)
+        groups, redshift, mass, fields, edges, rows, replicas, removed, random_data = measured
+        random_lenses, random = random_data
+        assert random_lenses == len(galaxies)
+        for field in rows.dtype.names:
+            np.testing.assert_array_equal(rows[field], measurement[5][field])
+        np.testing.assert_array_equal(replicas, measurement[6])
+        np.testing.assert_array_equal(removed, measurement[7])
+        corrected = rows.copy()
+        corrected["tangential"] -= random["tangential"]
+        corrected["cross"] -= random["cross"]
+        if name == "random":
+            full_random = random
+            corrected_replicas = replicas - random["replicas"].transpose(1, 0, 2)
+        else:
+            assert random["replicas"].size == random["removed"].size == 0
+            for field in rows.dtype.names:
+                np.testing.assert_array_equal(random[field], full_random[field])
+            np.testing.assert_array_equal(random["status"], full_random["status"][:, :, :1])
+            corrected_replicas = replicas - np.stack((random["tangential"], random["cross"]))[:, :, None]
+
+        expected = (groups, redshift, mass, fields, edges, corrected, corrected_replicas, removed)
+        settings = run_settings.replace("output-dir = random", f"output-dir = {name}")
+        for mode in (("pair", "equal") if name == "fixed" else ("pair",)):
+            fit = settings + f"[measurement]\njackknife-weight = {mode}\n" + FIT_SETTINGS
+            run(f"{name}-{mode}-fit", fit, "--stage", "fit")
+            run(f"{name}-{mode}-pull", settings + FIT_SETTINGS, "--stage", "pull")
+            table = np.loadtxt(directory / "sample.dat")
+            np.testing.assert_array_equal(table[:, 4], corrected["tangential"])
+            np.testing.assert_array_equal(table[:, 6], corrected["cross"])
+            comments = (directory / "sample.dat").read_text()
+            assert f"# random_subtraction=true random_lenses={random_lenses}" in comments
+            assert f"# random_jackknife={'true' if name == 'random' else 'false'}" in comments
+            check_fit_covariance(directory, expected, mode)
+            if name == "fixed":
+                raw = np.loadtxt(root / ("combined" if mode == "pair" else "equal") / "sample.dat")
+                np.testing.assert_allclose(table[:, [5, 7]], raw[:, [5, 7]], rtol=1e-12, atol=1e-12)
 
 
 def check_lossless_codec(root):

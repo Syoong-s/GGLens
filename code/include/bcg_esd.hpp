@@ -20,6 +20,7 @@ struct CosmologyParameters {
 
 struct RandomCatalog {
     bool enabled = false;
+    bool jackknife = true;
     std::string path;
     int ra = 1, dec = 2, zp = 3;
 };
@@ -152,6 +153,7 @@ struct Measurement {
     std::vector<Result> bins;
     std::vector<Result> random_bins;
     std::int64_t random_lenses = 0;
+    bool random_jackknife = true;
     std::vector<int> groups_per_region;
     JackknifeWeight weight = JackknifeWeight::pair;
     bcg::ShearCalibration calibration;

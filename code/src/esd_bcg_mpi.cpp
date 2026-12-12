@@ -108,9 +108,16 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     auto stack = bcg_esd::make_lens_stack(lenses, spools.real, cfg, comm);
     auto random_cfg = cfg;
     random_cfg.reduced_shear_response = false;
-    const auto random_stack = random_lenses.empty() ? bcg_esd::LensStack{} :
-        bcg_esd::make_random_stack(random_lenses, stack);
     measurement.random_lenses = random_lenses.size();
+    measurement.random_jackknife = cfg.random_catalog.jackknife;
+    // An empty stack requests only the full PDF-SYM fit, without region labels.
+    bcg_esd::LensStack random_stack;
+    if (!random_lenses.empty()) {
+        if (measurement.random_jackknife)
+            random_stack = bcg_esd::make_random_stack(random_lenses, stack);
+        if (!rank) std::cout << "Random jackknife: "
+            << (measurement.random_jackknife ? "matched regions" : "fixed full random ESD") << std::endl;
+    }
     const auto edges = bcg_esd::radial_edges(cfg);
     const auto response_diagnostic_directory = begin_response_diagnostics(cfg, comm);
     if (!rank) measurement.bins.reserve(cfg.n_r_bins);

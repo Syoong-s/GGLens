@@ -1,6 +1,5 @@
 #include "bcg_jackknife.hpp"
 #include <cstring>
-#include <numeric>
 #include <unordered_map>
 
 namespace bcg {
@@ -23,9 +22,8 @@ class EdgeSelection {
     std::vector<Rows> omissions;
     std::vector<std::int64_t> counts;
 public:
-    EdgeSelection(PdfEdges &edges, const std::vector<std::int64_t> &removed, int boundaries)
+    EdgeSelection(PdfEdges &edges, std::int64_t total, const std::vector<std::int64_t> &removed, int boundaries)
         : omissions(removed.size()) {
-        const auto total = std::accumulate(removed.begin(), removed.end(), std::int64_t{0});
         const int bins = boundaries + 1;
         edges.resize(removed.size() + 1);
         for (int s = 0; s < static_cast<int>(edges.size()); ++s) {
@@ -71,6 +69,7 @@ public:
         if (total == totals.end()) return;
         const auto byte = (bits >> shift) & 255;
         ++counts[256ULL * total->second + byte];
+        if (region < 0) return;
         const auto &rows = omissions[region];
         const auto omitted = rows.find(prefix);
         if (omitted != rows.end()) ++counts[256ULL * omitted->second + byte];
@@ -100,19 +99,21 @@ public:
 } // namespace
 
 ReplicaPdf prepare_replica_pdf(const PairStore &pairs, const std::vector<int> &labels,
-                               int regions, int boundaries, MPI_Comm comm) {
+                               int regions, std::int64_t total, int boundaries, MPI_Comm comm) {
     ReplicaPdf pdf;
-    pdf.removed.resize(regions);
-    pairs.scan([&](const PairRecord &p) { ++pdf.removed[labels[p.lens]]; });
-    MPI_Allreduce(MPI_IN_PLACE, pdf.removed.data(), regions, MPI_INT64_T, MPI_SUM, comm);
-    std::array<EdgeSelection, 2> selection{EdgeSelection(pdf.edges[0], pdf.removed, boundaries),
-                                          EdgeSelection(pdf.edges[1], pdf.removed, boundaries)};
+    if (regions > 0) {
+        pdf.removed.resize(regions);
+        pairs.scan([&](const PairRecord &p) { ++pdf.removed[labels[p.lens]]; });
+        MPI_Allreduce(MPI_IN_PLACE, pdf.removed.data(), regions, MPI_INT64_T, MPI_SUM, comm);
+    }
+    std::array<EdgeSelection, 2> selection{EdgeSelection(pdf.edges[0], total, pdf.removed, boundaries),
+                                          EdgeSelection(pdf.edges[1], total, pdf.removed, boundaries)};
     if (selection[0].empty()) return pdf;
     std::uint64_t mask = 0;
     for (int shift = 56; shift >= 0; shift -= 8) {
         for (auto &s : selection) s.prepare();
         pairs.scan([&](const PairRecord &p) {
-            const auto region = labels[p.lens];
+            const auto region = regions ? labels[p.lens] : -1;
             selection[0].count(p.gt, region, mask, shift);
             selection[1].count(p.gx, region, mask, shift);
         });
