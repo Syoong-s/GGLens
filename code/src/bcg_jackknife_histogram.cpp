@@ -1,4 +1,5 @@
 #include "bcg_jackknife.hpp"
+#include <iterator>
 
 namespace bcg {
 namespace {
@@ -123,11 +124,166 @@ public:
         return chi2;
     }
 };
+
+// Batch independent searches with the same component and trial count.
+// A pair may be counted once for all rows only when the extreme trials
+// and extreme edges prove an identical signed bin for every row.
+class TrialBatch {
+    struct Row {
+        std::size_t job, index;
+        const std::vector<double> *grid, *edges;
+    };
+    struct Bounds {
+        double lo = std::numeric_limits<double>::infinity(), hi = -std::numeric_limits<double>::infinity();
+        void add(double x) { lo = std::min(lo, x); hi = std::max(hi, x); }
+    };
+    std::vector<Row> rows;
+    std::vector<int> omitted;
+    std::vector<Bounds> grid, edges;
+    std::vector<std::int64_t> counts;
+    std::size_t stride, row_size;
+
+    // Signed bin numbers start at 1. Exact zeros go to bin 1 with sign 0.
+    static int code(double r, const std::vector<double> &edges) {
+        if (r == 0) return 0;
+        const int bin = 1 + static_cast<int>(std::lower_bound(edges.begin(), edges.end(),
+                                                             std::abs(r)) - edges.begin());
+        return r > 0 ? bin : -bin;
+    }
+    bool shared_bin(double a, double b, int &result) const {
+        if (a == 0 && b == 0) { result = 0; return true; }
+        if (!((a > 0 && b > 0) || (a < 0 && b < 0))) return false;
+        const double lo = std::min(std::abs(a), std::abs(b));
+        const double hi = std::max(std::abs(a), std::abs(b));
+        // Strictly above every preceding edge and at or below every next edge.
+        int bin = 1;
+        for (const auto &edge : edges) {
+            if (lo > edge.hi) { ++bin; continue; }
+            if (hi > edge.lo) return false;
+            break;
+        }
+        result = a > 0 ? bin : -bin;
+        return true;
+    }
+    void update(std::int64_t *at, int bin, int weight, bool single) const {
+        const int sign = (bin > 0) - (bin < 0);
+        at += 2 * std::max(std::abs(bin) - 1, 0);
+        at[0] += weight;
+        at[1] += weight * sign;
+        if (single) {
+            at[stride] -= weight;
+            at[stride + 1] -= weight * sign;
+        }
+    }
+    void shared(std::size_t offset, int bin, int skip, bool single) {
+        auto *at = counts.data() + offset;
+        update(at, bin, 1, single);
+        if (skip >= 0) update(at + (skip + 1) * row_size, bin, -1, single);
+    }
+public:
+    const int component;
+    TrialBatch(int c, std::size_t points, std::size_t boundaries, std::size_t regions)
+        : omitted(regions, -1), grid(points), edges(boundaries), stride(2 * (boundaries + 1)),
+          row_size(stride * points), component(c) {}
+    bool matches(const PdfTrials &job) const {
+        return job.component == component && job.grid.size() == grid.size();
+    }
+    void include(const PdfTrials &job, std::size_t j, const PdfEdges &input) {
+        for (std::size_t i = 0; i < grid.size(); ++i) grid[i].add(job.grid[i]);
+        for (std::size_t k = 0; k < job.slots.size(); ++k) {
+            const int s = job.slots[k];
+            if (s) omitted[s-1] = static_cast<int>(rows.size());
+            if (input[s].size() != edges.size()) throw std::logic_error("Inconsistent radial PDF boundaries");
+            for (std::size_t i = 0; i < edges.size(); ++i) edges[i].add(input[s][i]);
+            rows.push_back({j, k, &job.grid, &input[s]});
+        }
+    }
+    void prepare() {
+        if (rows.size()+1 > std::numeric_limits<int>::max() / row_size)
+            throw std::runtime_error("Batched PDF histogram exceeds MPI count limit");
+        // First row holds common contributions. Each private row contains its
+        // deletion correction and all trials which could not be shared.
+        counts.resize(row_size * (rows.size()+1));
+    }
+    void add(double value, double response, int region) {
+        const int skip = omitted[region];
+        const auto residual = [&](double trial) { return value - trial * response; };
+        int bin;
+        if (shared_bin(residual(grid.front().lo), residual(grid.back().hi), bin)) {
+            shared(0, bin, skip, false);
+            return;
+        }
+        // On a long final grid use the original interval search for exceptions.
+        if (grid.size() > 9 || !std::isfinite(value) || !std::isfinite(response)) {
+            for (std::size_t r = 0; r < rows.size(); ++r) {
+                if (static_cast<int>(r) == skip) continue;
+                add_trial_intervals(value, response, *rows[r].grid, *rows[r].edges,
+                                    counts.data() + (r+1)*row_size, stride);
+            }
+            return;
+        }
+        for (std::size_t i = 0; i < grid.size(); ++i) {
+            const bool single = i+1 < grid.size();
+            if (shared_bin(residual(grid[i].lo), residual(grid[i].hi), bin)) {
+                shared(i*stride, bin, skip, single);
+            } else {
+                for (std::size_t r = 0; r < rows.size(); ++r) {
+                    if (static_cast<int>(r) == skip) continue;
+                    const int own = code(residual((*rows[r].grid)[i]), *rows[r].edges);
+                    update(counts.data() + (r+1)*row_size + i*stride, own, 1, single);
+                }
+            }
+        }
+    }
+    void finish(std::vector<ReplicaCosts> &costs, MPI_Comm comm) {
+        MPI_Allreduce(MPI_IN_PLACE, counts.data(), static_cast<int>(counts.size()), MPI_INT64_T, MPI_SUM, comm);
+        for (std::size_t r = 0; r < rows.size(); ++r) {
+            auto &out = costs[rows[r].job][rows[r].index];
+            auto *at = counts.data() + (r+1)*row_size;
+            for (std::size_t i = 0; i < row_size; ++i)
+                at[i] += counts[i] + (i >= stride ? at[i-stride] : 0);
+            for (std::size_t i = 0; i < grid.size(); ++i) {
+                for (std::size_t k = 0; k < stride; k += 2) {
+                    const double n = at[i*stride+k], diff = at[i*stride+k+1];
+                    if (n > 0) out[i] += diff*diff / (2*n);
+                }
+            }
+        }
+    }
+};
+
+std::vector<ReplicaCosts> batched_chi2(const PairStore &pairs, const std::vector<int> &labels,
+                                      const ReplicaPdf &pdf, const std::vector<PdfTrials> &jobs,
+                                      MPI_Comm comm) {
+    std::vector<TrialBatch> batches;
+    std::vector<ReplicaCosts> results;
+    for (std::size_t j = 0; j < jobs.size(); ++j) {
+        const auto &job = jobs[j];
+        const auto &edges = pdf.edges[job.component];
+        auto batch = std::find_if(batches.begin(), batches.end(),
+            [&](const TrialBatch &b) { return b.matches(job); });
+        if (batch == batches.end()) {
+            batches.emplace_back(job.component, job.grid.size(), edges[job.slots.front()].size(), pdf.removed.size());
+            batch = std::prev(batches.end());
+        }
+        batch->include(job, j, edges);
+        results.emplace_back(job.slots.size(), std::vector<double>(job.grid.size()));
+    }
+    for (auto &batch : batches) batch.prepare();
+    pairs.scan([&](const PairRecord &p) {
+        for (auto &batch : batches)
+            batch.add(batch.component ? p.gx : p.gt, batch.component ? p.dex : p.det, labels[p.lens]);
+    });
+    for (auto &batch : batches) batch.finish(results, comm);
+    return results;
+}
 } // namespace
 
 std::vector<ReplicaCosts> replica_chi2(const PairStore &pairs, const std::vector<int> &labels,
                                       const ReplicaPdf &pdf, const std::vector<PdfTrials> &jobs,
                                       MPI_Comm comm) {
+    // Tiny batches and identical grids already share work in the original path.
+    if (jobs.size() >= 16) return batched_chi2(pairs, labels, pdf, jobs, comm);
     std::vector<TrialAccumulator> histograms;
     std::array<std::vector<std::pair<int,int>>, 2> omitted;
     for (auto &v : omitted) v.resize(pdf.removed.size(), {-1,-1});
