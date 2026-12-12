@@ -24,6 +24,7 @@ struct Galaxy {
 std::vector<Lens> select_dr9_groups(const CatalogTriple &triple, const GroupColumns &columns,
                                     double zmin, double zmax, double mmin, double mmax, MPI_Comm comm) {
     std::vector<Lens> local;
+    std::vector<double> values(columns.direct ? columns.direct->cut_columns.size() : 0), stack;
     const auto rows = read_dr9_range(triple.group, columns.text, comm, [&](Dr9Fields &row, std::int64_t number) {
         Lens lens;
         lens.id = columns.id == 0 ? number : row.number<std::int64_t>(columns.id);
@@ -33,15 +34,45 @@ std::vector<Lens> select_dr9_groups(const CatalogTriple &triple, const GroupColu
         if (columns.mass_format == MassFormat::linear && !(mass > 0)) return;
         lens.log_mh = columns.mass_format == MassFormat::linear ? std::log10(mass) : mass;
         if (!(lens.log_mh >= mmin && lens.log_mh < mmax)) return;
+        if (columns.direct) {
+            const auto &d = *columns.direct;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                values[i] = row.number<double>(d.cut_columns[i]);
+                if (!std::isfinite(values[i])) return;
+            }
+            for (const auto &rule : d.rules)
+                if (!evaluate_cut_expression(rule.code, values, stack, rule.low, rule.high)) return;
+        }
         if (lens.id <= 0) throw std::runtime_error("Invalid selected Group ID in " + triple.group);
         lens.catalog_id = triple.id;
+        if (columns.direct) {
+            const auto &d = *columns.direct;
+            lens.ra = row.number<double>(d.ra);
+            lens.dec = row.number<double>(d.dec);
+            if (!(lens.ra >= 0 && lens.ra < 360 && lens.dec >= -90 && lens.dec <= 90))
+                throw std::runtime_error("Invalid group-file coordinates in " + triple.group);
+            if (d.stellar_mass) {
+                const double stellar = row.number<double>(d.stellar_mass);
+                lens.stellar_mass = d.stellar_format == MassFormat::log10 ? std::pow(10.0, stellar) : stellar;
+                if (!(lens.stellar_mass > 0 && std::isfinite(lens.stellar_mass)))
+                    throw std::runtime_error("Invalid BCG stellar mass in " + triple.group);
+            }
+        }
         local.push_back(lens);
     });
     if (columns.id == 0) {
         const auto offset = preceding_catalog_rows(rows, comm);
         for (auto &lens : local) lens.id += offset;
     }
-    return allgather_rows(local, comm);
+    auto selected = allgather_rows(local, comm);
+    if (columns.direct && columns.id) {
+        std::unordered_set<std::int64_t> ids;
+        ids.reserve(selected.size());
+        for (const auto &lens : selected)
+            if (!ids.insert(lens.id).second)
+                throw std::runtime_error("Duplicate group ID in " + triple.group);
+    }
+    return selected;
 }
 
 // ==========================================

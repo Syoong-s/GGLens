@@ -2,7 +2,7 @@
 
 ## 1. Prepare the input lists
 
-Prepare a numbered list of Group, Galaxy, and Member catalogs and a separate list of shear catalogs. Use the same column order in all files of a given type. The lens column defaults match DR9. [Input formats](INPUTS.md)
+Prepare a numbered list of Group, Galaxy, and Member catalogs and a separate list of shear catalogs. Use the same column order in all files of a given type. The lens column defaults match DR9. For precomputed centers, choose `group-entry = file` and supply a [single group table](INPUTS.md#single-group-table). [Input formats](INPUTS.md)
 
 ## 2. Create the run configuration
 
@@ -10,6 +10,7 @@ Save a configuration file such as `esd.ini`. The example below uses the minimal 
 
 ```ini
 [run]
+group-entry = list
 group-list = group_catalogs.list
 shear-list = shear_catalogs.list
 output-dir = results
@@ -24,8 +25,8 @@ ext-dec = `dec`
 ext-zp = `zphot`
 
 [shear_columns]
-int-g1 = `g1`
-int-g2 = `g2`
+int-g1 = `g1`, 4
+int-g2 = 5
 int-de = `de`
 int-h1 = `h1`
 int-h2 = `h2`
@@ -33,7 +34,7 @@ int-gf1 = `gf1`
 int-gf2 = `gf2`
 ```
 
-Omitted settings use their defaults. For a different lens layout, set positions in `[group_columns]`, `[galaxy_columns]`, and `[member_columns]`. The default group sample has redshifts from `0.3` up to but excluding `0.4` and catalog log masses from `13.0` up to but excluding `14.2`. Set `z-min`, `z-max`, `logm-min`, and `logm-max` in `[measurement]` to choose another sample. Set `[calibration] fd-corrected = true` if field distortion was already removed from the input shear values. [Lens column settings](CONFIGURATION.md#group-galaxy-and-member-columns)
+Omitted settings use their defaults. For a different three-table layout, set positions in `[group_columns]`, `[galaxy_columns]`, and `[member_columns]`. The default group sample has redshifts from `0.3` up to but excluding `0.4` and catalog log masses from `13.0` up to but excluding `14.2`. Set `z-min`, `z-max`, `logm-min`, and `logm-max` in `[measurement]` to choose another sample. Set `[calibration] fd-corrected = true` if field distortion was already removed from the input shear values. [Lens column settings](CONFIGURATION.md#group-galaxy-and-member-columns)
 
 The default measurement uses 12 radial bins from `0.1` to `100.0` comoving Mpc divided by `h`, with automatic calibration enabled. Source cuts default to disabled. The full INI example enables explicit quality thresholds. [Full INI example](../code/esd.example.ini) · [Configuration guide](CONFIGURATION.md)
 

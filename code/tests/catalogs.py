@@ -182,6 +182,131 @@ def check_centers(lenses, center, implicit=False, ra_offset=0):
         assert lens[3:] == (0, z, mass, galaxy_id, stellar, select), lens
 
 
+def check_single_table(root, launcher):
+    root.mkdir()
+    settings = """[run]
+group-entry = file
+group-list = ignored.list
+group-file = direct.csv
+cache = direct.bin
+[measurement]
+center = bcg
+[group_file_columns]
+fmt-delimiter = comma
+fmt-header = true
+fmt-mass-format = log10
+fmt-stellar-mass-format = linear
+fmt-stellar-mass-unit = msun
+grp-id = `ID`, 1
+grp-ra = 2
+grp-dec = `dec`
+grp-zp = 4, `Zp`
+grp-log-halo-mass = 5
+grp-bcg-ra = 6
+grp-bcg-dec = 7
+grp-log-stellar-mass = 8
+grp-lwc-ra = 9
+grp-lwc-dec = 10
+grp-nwc-ra = 11
+grp-nwc-dec = 12
+grp-richness = `N,gal`, 13
+grp-unused =
+"""
+    rows = [(12, 0, 0, .4, 13.4, 0, 0, 0, 0, 0, 0, 0, 3),
+            (2**53+1, 3, -1, .3, 13, 5, -2, 1e11, 7, -3, 9, -4, 4),
+            (21, 0, 0, .33, 14.2, 0, 0, 0, 0, 0, 0, 0, 5),
+            (22, 4, 1, .32, 14, 6, 2, 1e10, 8, 3, 10, 4, 5)]
+    path = root / "direct.csv"
+    header = '# "ID",RA,DEC,Zp,log-halo-mass,BCG_RA,BCG_DEC,log-stellar-mass,LWC_RA,LWC_DEC,NWC_RA,NWC_DEC,"N,gal"'
+
+    def write(rows, names=header):
+        write_table(path, rows, ",")
+        if names:
+            path.write_text(names + "\n" + path.read_text())
+
+    write(rows)
+
+    def run(text, ranks=1, error=None):
+        (root / "run.ini").write_text(text)
+        result = subprocess.run(launcher(ranks), cwd=root, capture_output=True, text=True, timeout=30)
+        log = result.stdout + result.stderr
+        if error:
+            assert result.returncode != 0 and error in log, log
+            return
+        assert result.returncode == 0, log
+        return [line.split()[1:] for line in result.stdout.splitlines() if line.startswith("lens ")], log
+
+    for name, col in (("group", 1), ("bcg", 5), ("lwc", 8), ("nwc", 10)):
+        ini = settings.replace("center = bcg", "center = " + name)
+        loaded, log = run(ini, 4)
+        assert "from cache" not in log and len(loaded) == 2, log
+        for actual, expected in zip(loaded, (rows[1], rows[3])):
+            assert int(actual[1]) == expected[0]
+            assert tuple(map(float, actual[2:6])) == (*expected[col:col+2], *expected[3:5])
+            assert tuple(map(float, actual[6:])) == (-1, expected[7] if name == "bcg" else 0, 0)
+        cached, log = run(ini)
+        assert cached == loaded and "from cache" in log, log
+    shifted, log = run(settings.replace("bcg-ra = 6", "bcg-ra = 9"))
+    assert "from cache" not in log and float(shifted[0][2]) == 7, log
+    implicit, _ = run(settings.replace("grp-id = `ID`, 1", "grp-id ="), 4)
+    assert [int(row[1]) for row in implicit] == [2, 4]
+    for entry in ("", "group-entry = list"):
+        run(settings.replace("group-entry = file", entry), error="ignored.list")
+    run(settings.replace("group-entry = file", "group-entry = auto"), error="expected list or file")
+    run(settings.replace("group-file = direct.csv", ""), error="requires run.group-file")
+    run("[run]\ngroup-list =\n", error="requires run.group-list")
+    run(settings.replace("bcg-ra = 6", "bcg-ra = 7"), error="Group column assigned twice")
+    run(settings.replace("grp-log-stellar-mass = 8", "grp-log-stellar-mass ="),
+        error="Missing or empty column mapping group_file_columns.grp-log-stellar-mass")
+    run(settings.replace("bcg-ra = 6", "bcg-ra = 90"), error="group_file_columns.grp-bcg-ra")
+    run(settings.replace("grp-ra = 2", "grp-ra = `DEC`, 2"), error="Header mismatch")
+    run(settings.replace("grp-ra = 2", "grp-ra = `absent`"), error="Missing group header")
+    run(settings.replace("grp-zp = 4, `Zp`", "grp-zp ="), error="group_file_columns.grp-zp")
+    run(settings.replace("grp-bcg-ra", "grp-BCG_RA"), error="lowercase")
+    run("[measurement]\ncenter = group\n", error="requires group-entry=file")
+    run("[cut]\ncut-id = [`grp-id`, 1, 1]\n", error="requires group-entry=file")
+    no_star = settings.replace("center = bcg", "center = lwc").replace("grp-log-stellar-mass = 8", "")
+    assert len(run(no_star + "[cut]\ncut-off = [`grp-unused`, null, null]\n")[0]) == 2
+    run(no_star + "[cut]\ncut-star = [`grp-log-stellar-mass`, 10, null]\n", error="grp-log-stellar-mass")
+    run(settings + "[cut]\ncut-test = [`grp-richness` + `ext-zp`, 0, null]\n", error="Cannot mix")
+    run(settings + "[cut]\ncut-test = [`grp-unused`, 0, null]\n", error="group_file_columns.grp-unused")
+
+    # Group cuts use raw catalog quantities, including inactive center columns.
+    rule = "[cut]\ncut-sample = [`grp-richness`, 5, null]\n"
+    filtered, log = run(settings + rule, 4)
+    assert [row[1] for row in filtered] == ["22"] and "from cache" not in log, log
+    assert "from cache" in run(settings + rule)[1]
+    for config in (settings + rule.replace("5,", "4,"), settings.replace("`N,gal`, 13", "9") + rule):
+        assert len(run(config)[0]) == 2
+        assert run(settings + rule)[0] == filtered
+    expression = """[cut]
+cut-id = [`grp-id`, 22, 22]
+cut-other = [abs(`grp-nwc-dec`) + `grp-richness`, 9, 9]
+cut-mass = [log10(`grp-log-stellar-mass`), 10, 10]
+"""
+    assert run(settings + expression, 4)[0] == filtered
+    run(settings.replace("`ID`, 1", "") + expression, error="group_file_columns.grp-id")
+    write(rows, header.replace("NWC_RA", "RA"))
+    run(settings.replace("grp-ra = 2", "grp-ra = `ra`"), error="Ambiguous group header")
+    assert len(run(settings.replace("grp-ra = 2", "grp-ra = `ra`, 2"))[0]) == 2
+    write(rows, None)
+    numeric = settings.replace("fmt-header = true", "fmt-header = false").replace("`ID`, 1", "1").replace(
+        "`dec`", "3").replace("4, `Zp`", "4").replace("`N,gal`, 13", "13")
+    assert run(numeric + rule, 4)[0] == filtered
+    for selector in ("`unused`", "`unused`, 2"):
+        run(numeric.replace("grp-unused =", "grp-unused = " + selector), error="fmt-header=false")
+    write([(*rows[1][:4], 1e13, *rows[1][5:])], None)
+    linear = numeric.replace("fmt-mass-format = log10", "fmt-mass-format = linear").replace(
+        "fmt-stellar-mass-format = linear", "fmt-stellar-mass-format =")
+    assert tuple(map(float, run(linear)[0][0][5:8])) == (13, -1, 1e11)
+    write(rows + [rows[1]])
+    run(settings, 4, error="Duplicate group ID")
+    write([(*rows[1][:5], 361, *rows[1][6:])])
+    run(settings, error="Invalid group-file coordinates")
+    write([(*rows[1][:7], 0, *rows[1][8:])])
+    run(settings, error="Invalid BCG stellar mass")
+
+
 def main():
     executable = Path(sys.argv[1]).resolve()
 
@@ -189,6 +314,7 @@ def main():
         return [*sys.argv[2:], "-n", str(ranks), executable, "run.ini"]
 
     with tempfile.TemporaryDirectory(prefix="fq-catalogs-") as tmp:
+        check_single_table(Path(tmp) / "direct", launcher)
         for layout, settings in (("dr9", ""), ("wide", WIDE), ("implicit", IMPLICIT)):
             root = Path(tmp) / layout
             write_sample(root, layout)

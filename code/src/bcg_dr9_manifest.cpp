@@ -64,6 +64,21 @@ std::string catalog_fingerprint(const std::vector<CatalogTriple> &triples,
     write_format("group", group.text);
     out << ':' << group.id << ':' << group.redshift << ':' << group.halo_mass
         << ':' << static_cast<int>(group.mass_format);
+    if (group.direct) {
+        const auto &d = *group.direct;
+        const auto &path = triples.front().group;
+        out << "|direct-v2:" << d.ra << ':' << d.dec << ':' << d.stellar_mass << ':'
+            << static_cast<int>(d.stellar_format) << ':' << static_cast<int>(d.stellar_unit);
+        for (const int column : d.cut_columns) out << "|column:" << column;
+        for (const auto &rule : d.rules) {
+            out << "|cut:" << rule.low << ':' << rule.high;
+            for (const auto &op : rule.code)
+                out << ',' << static_cast<int>(op.op) << ':' << op.index << ':' << op.value;
+        }
+        out << '|' << path << ':' << fs::file_size(path) << ':'
+            << fs::last_write_time(path).time_since_epoch().count();
+        return out.str();
+    }
     write_format("galaxy", galaxy.text);
     out << ':' << galaxy.id << ':' << galaxy.ra << ':' << galaxy.dec << ':' << galaxy.luminosity;
     write_format("member", member.text);
@@ -135,7 +150,10 @@ bool read_lens_cache(const std::string &path, const std::string &key,
             !std::isfinite(lens.z) || !std::isfinite(lens.log_mh) ||
             lens.ra < 0 || lens.ra >= 360 || lens.dec < -90 || lens.dec > 90) return false;
         if (center == Center::bcg) {
-            if (lens.galaxy_id < 0 || !(lens.stellar_mass > 0 && std::isfinite(lens.stellar_mass))) return false;
+            const bool direct = triples.front().galaxy.empty();
+            if (direct ? (lens.galaxy_id != -1 || lens.photometry_select != 0) : lens.galaxy_id < 0)
+                return false;
+            if (!(lens.stellar_mass > 0 && std::isfinite(lens.stellar_mass))) return false;
         } else if (lens.galaxy_id != -1 || lens.stellar_mass != 0 || lens.photometry_select != 0) {
             return false;
         }

@@ -1,16 +1,11 @@
 #pragma once
-#include "bcg_catalog.hpp"
+#include "bcg_column_mapping.hpp"
 #include "bcg_cut_expression.hpp"
-#include <optional>
 
 namespace bcg {
 struct Cuts;
 
-struct ShearColumnMapping {
-    std::string name;
-    std::optional<int> position; // One-based catalog position.
-};
-using ShearColumns = std::unordered_map<std::string, ShearColumnMapping>;
+using ShearColumns = ColumnMappings;
 
 // ==========================================
 // Structure: ShearRow
@@ -37,12 +32,8 @@ struct ShearLayout {
 
         bool used() const { return destination >= 0 || expression_input; }
     };
-    struct Rule {
-        std::vector<CutInstruction> code;
-        double low, high;
-    };
     std::vector<Column> columns;
-    std::vector<Rule> rules;
+    std::vector<CutRule> rules;
 };
 
 ShearLayout read_shear_layout(const std::string &first_path, const ShearColumns &shear_columns,

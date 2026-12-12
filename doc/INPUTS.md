@@ -1,6 +1,64 @@
 # Input catalogs
 
-Set `group-list` and `shear-list` in the `[run]` section. Use plain-text lists and one record per line in the catalog files.
+Set `shear-list` and `group-entry` in `[run]`. The compiled default `list` reads `group-list`. Select `file` to read `group-file`. Both paths may stay in one INI. The reader opens only the selected input. Use plain text with one record per line.
+
+## Single group table
+
+Each row supplies one group. A CSV with an extra richness column can look like this.
+
+```csv
+ID,RA,DEC,Zp,log-halo-mass,BCG_RA,BCG_DEC,log-stellar-mass,LWC_RA,LWC_DEC,NWC_RA,NWC_DEC,Ngal
+1,120,32,0.35,13.5,120.01,32.01,11.2,120.02,32,120.03,32,8
+```
+
+Keep your shear and calibration settings. The following example selects groups with at least five members.
+
+```ini
+[run]
+group-entry = file
+group-file = groups.csv
+
+[measurement]
+center = bcg
+
+[group_file_columns]
+fmt-delimiter = comma
+fmt-header = true
+fmt-mass-format = log10
+fmt-stellar-mass-format =
+fmt-stellar-mass-unit = h2_msun
+grp-id = `ID`, 1
+grp-ra = `RA`, 2
+grp-dec = `DEC`, 3
+grp-zp = `Zp`, 4
+grp-log-halo-mass = `log-halo-mass`, 5
+grp-bcg-ra = `BCG_RA`, 6
+grp-bcg-dec = `BCG_DEC`, 7
+grp-log-stellar-mass = `log-stellar-mass`, 8
+grp-lwc-ra = `LWC_RA`, 9
+grp-lwc-dec = `LWC_DEC`, 10
+grp-nwc-ra = `NWC_RA`, 11
+grp-nwc-dec = `NWC_DEC`, 12
+grp-richness = `Ngal`, 13
+
+[cut]
+cut-richness = [`grp-richness`, 5, null]
+```
+
+Each run needs `grp-zp` and `grp-log-halo-mass`. The chosen center determines the extra required columns. Give coordinates in degrees.
+
+| `center` | Required columns | Central point mass |
+| --- | --- | --- |
+| `group` | `grp-ra`, `grp-dec` | Zero |
+| `bcg` | `grp-bcg-ra`, `grp-bcg-dec`, `grp-log-stellar-mass` | BCG stellar mass |
+| `lwc` | `grp-lwc-ra`, `grp-lwc-dec` | Zero |
+| `nwc` | `grp-nwc-ra`, `grp-nwc-dec` | Zero |
+
+Leave unused columns blank or omit them. A blank `grp-id` uses one-based data row IDs before selection. Explicit IDs must be positive and unique among selected groups. A cut on `grp-id` requires a mapped column. All enabled group cuts use the original numeric values from the table, including masses before unit or logarithm conversions. The same double-precision expression evaluator runs group and source cuts. Avoid equality cuts on IDs above 2^53.
+
+With `fmt-header = true` the first line contains the header, optionally beginning with `#`. Names alone match uniquely, ignoring case. A position with a name checks the header at that position. With `fmt-header = false`, remove all names and use positive column numbers starting at 1, for example `grp-zp = 4`. A name with a number also raises an error in this mode. [Format and unit settings](CONFIGURATION.md#single-group-table-columns)
+
+Use separate output directories for distinct samples or centers to keep each `group_info.dat`. Older binaries cannot read snapshots with the new group center code.
 
 ## Group, Galaxy, and Member catalogs
 
@@ -79,4 +137,4 @@ Supply source RA, Dec, and photo-z through `ext-ra`, `ext-dec`, and `ext-zp`. RA
 # ra dec zphot g1 g2 de h1 h2 gf1 gf2
 ```
 
-For that layout use ``ext-ra = `ra` ``, ``ext-dec = `dec` ``, and ``ext-zp = `zphot` `` under `[external_columns]`. Under `[shear_columns]`, map the seven required `int-*` measurement keys to their header names or one-based positions. The full example uses `EXT_RA`, `EXT_DEC`, and `ZPHOT` for the external fields in a combined catalog. Leave unused mappings blank and configure ranges under `[cut]`. [Shear columns and cuts](CONFIGURATION.md#shear-columns)
+For that layout use ``ext-ra = `ra` ``, ``ext-dec = `dec` ``, and ``ext-zp = `zphot` `` under `[external_columns]`. Under `[shear_columns]`, map the seven required `int-*` measurement keys by name, by one-based position, or with both selectors. For this header, ``int-g1 = `g1` ``, `int-g1 = 4` and ``int-g1 = `g1`, 4`` select the same column. The full example uses `EXT_RA`, `EXT_DEC`, and `ZPHOT` for the external fields in a combined catalog. Leave unused mappings blank and configure ranges under `[cut]`. [Shear columns and cuts](CONFIGURATION.md#shear-columns)

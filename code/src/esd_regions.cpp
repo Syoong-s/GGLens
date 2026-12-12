@@ -153,7 +153,9 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
     stack.labels.assign(lenses.size(), -1);
     std::vector<Point> points;
     std::size_t reliable = 0;
-    const bool report_photometry = cfg.center == bcg::Center::bcg && cfg.lens_columns.galaxy.photometry_select != 0;
+    const bool direct = cfg.group_entry == bcg::GroupEntry::file;
+    const bool report_photometry = !direct && cfg.center == bcg::Center::bcg &&
+                                   cfg.lens_columns.galaxy.photometry_select != 0;
     for (std::size_t i = 0; i < lenses.size(); ++i) {
         if (!has_pairs(i)) continue;
         const auto &lens = lenses[i];
@@ -166,7 +168,7 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
     }
     sample.n_lenses = points.size();
     if (sample.n_lenses < 2) throw std::runtime_error("Jackknife needs at least two groups with usable pairs");
-    const auto mass_unit = cfg.lens_columns.galaxy.stellar_mass_unit;
+    const auto mass_unit = direct ? cfg.group_file_columns.stellar_unit : cfg.lens_columns.galaxy.stellar_mass_unit;
     double mass_conversion = 1.0; // Convert the raw catalog masses to h^-1 M_sun.
     if (mass_unit == bcg::StellarMassUnit::h2_msun) mass_conversion = 1.0 / cfg.cosmology.h;
     if (mass_unit == bcg::StellarMassUnit::msun) mass_conversion = cfg.cosmology.h;

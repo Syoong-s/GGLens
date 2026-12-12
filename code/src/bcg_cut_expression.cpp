@@ -135,8 +135,9 @@ private:
             const auto end = text_.find('`', pos_);
             if (end == std::string::npos || end == pos_) fail("expected a backtick-quoted column key");
             const auto key = text_.substr(pos_, end - pos_);
-            if (key.size() <= 4 || (key.compare(0, 4, "int-") && key.compare(0, 4, "ext-")))
-                fail("column references must use their full int-* or ext-* configuration key");
+            if (key.size() <= 4 || (key.compare(0, 4, "int-") && key.compare(0, 4, "ext-") &&
+                                   key.compare(0, 4, "grp-")))
+                fail("column references must use their full int-*, ext-* or grp-* configuration key");
             code_.push_back({CutOp::column, resolve_(key)});
             pos_ = end + 1;
             return;

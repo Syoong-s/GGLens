@@ -1,8 +1,12 @@
 #pragma once
-#include "bcg_catalog.hpp"
+#include "bcg_column_mapping.hpp"
+#include "bcg_cut_expression.hpp"
+#include <optional>
 
 namespace bcg {
-enum class Center { bcg, lwc, nwc };
+// Values are persisted in measurement snapshots. Append new centers at the end.
+enum class Center { bcg, lwc, nwc, group };
+enum class GroupEntry { list, file };
 enum class CatalogDelimiter : char { whitespace = '\0', comma = ',', tab = '\t' };
 enum class MassFormat { log10, linear };
 enum class StellarMassUnit { h2_msun, h1_msun, msun };
@@ -11,10 +15,29 @@ struct CatalogTextFormat {
     CatalogDelimiter delimiter = CatalogDelimiter::whitespace;
     bool header = false;
 };
+// Input settings for the precomputed group table, independent of DR9 triples.
+struct GroupFileColumns {
+    CatalogTextFormat text;
+    MassFormat mass_format = MassFormat::log10;
+    std::optional<MassFormat> stellar_format;
+    StellarMassUnit stellar_unit = StellarMassUnit::h2_msun;
+    ColumnMappings mappings;
+    std::vector<ExpressionCut> cuts;
+};
+
+// Only the active center and the columns used by group cuts reach the reader.
+struct DirectCenter {
+    int ra = 0, dec = 0, stellar_mass = 0;
+    MassFormat stellar_format = MassFormat::log10;
+    StellarMassUnit stellar_unit = StellarMassUnit::h2_msun;
+    std::vector<int> cut_columns; // One-based positions, indexed by compact expression slots.
+    std::vector<CutRule> rules;
+};
 struct GroupColumns {
     int id, redshift, halo_mass;
     CatalogTextFormat text;
     MassFormat mass_format = MassFormat::log10;
+    std::optional<DirectCenter> direct = std::nullopt;
 };
 struct GalaxyColumns {
     int id, ra, dec, luminosity, stellar_mass, photometry_select;
@@ -42,6 +65,7 @@ constexpr const char *center_name(Center center) {
         case Center::bcg: return "bcg";
         case Center::lwc: return "lwc";
         case Center::nwc: return "nwc";
+        case Center::group: return "group";
     }
     throw std::logic_error("Unknown lens center");
 }
@@ -52,9 +76,9 @@ constexpr const char *center_name(Center center) {
 // ==========================================
 inline Center parse_center(std::string name) {
     for (char &letter : name) letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
-    for (const auto center : {Center::bcg, Center::lwc, Center::nwc})
+    for (const auto center : {Center::bcg, Center::lwc, Center::nwc, Center::group})
         if (name == center_name(center)) return center;
-    throw std::invalid_argument("center must be bcg, lwc or nwc");
+    throw std::invalid_argument("center must be bcg, lwc, nwc or group");
 }
 
 // ==========================================
@@ -71,6 +95,8 @@ constexpr const char *stellar_mass_unit_name(StellarMassUnit unit) {
 }
 
 std::vector<CatalogTriple> read_group_manifest(const std::string &path);
+GroupColumns read_group_file_columns(const std::vector<CatalogTriple> &triples,
+                                     const GroupFileColumns &settings, Center center, MPI_Comm comm);
 LensColumns read_lens_columns(const std::vector<CatalogTriple> &triples,
                               LensColumns columns, Center center, MPI_Comm comm);
 std::string catalog_fingerprint(const std::vector<CatalogTriple> &triples,

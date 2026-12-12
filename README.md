@@ -1,6 +1,6 @@
 # FQ GGLens
 
-FQ GGLens measures the excess surface density (ESD) of galaxy groups from configurable lens catalogs and Fourier Quad shear catalogs. The default lens layout matches DESI Legacy Imaging Surveys DR9. Choose the brightest central galaxy (BCG), the luminosity-weighted center (LWC), or the number-weighted center (NWC) for each run.
+FQ GGLens measures the excess surface density (ESD) of galaxy groups from configurable lens catalogs and Fourier Quad shear catalogs. With `group-entry = file` a [single group table](doc/INPUTS.md#single-group-table) can supply precomputed centers, including the catalog group position. The default `group-entry = list` layout matches DESI Legacy Imaging Surveys DR9. Choose the brightest central galaxy (BCG), the luminosity-weighted center (LWC), or the number-weighted center (NWC) for each run.
 
 Run measurement, fitting, and export together or as independent stages. Measurement and fitting save binary snapshots. The `pull` stage reads those snapshots and produces the ESD figure, ESD data table, and five-parameter posterior figure.
 

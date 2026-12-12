@@ -6,6 +6,7 @@
 namespace bcg_esd::defaults {
 // INI discovery and paths
 inline constexpr char ini_name[] = "esd.ini";
+inline constexpr bcg::GroupEntry group_entry = bcg::GroupEntry::list;
 inline constexpr char group_list[] = "group_catalogs.list";
 inline constexpr char shear_list[] = "shear_catalogs.list";
 inline constexpr char output[] = "ESD_results.dat";
@@ -24,7 +25,7 @@ inline constexpr int jackknife_max_failed = 0;
 inline constexpr double pdf_search_scale = 10.0;
 
 // DR9 positions are one-based for all three tables.
-inline constexpr bcg::LensColumns lens_columns{
+inline const bcg::LensColumns lens_columns{
     {1, 5, 6, {}},
     {1, 2, 3, 6, 10, 15, {}, bcg::MassFormat::log10, bcg::StellarMassUnit::h2_msun},
     {1, 2, 3, {}}

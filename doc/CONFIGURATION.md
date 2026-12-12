@@ -9,10 +9,12 @@ The release archive includes an annotated template with every supported INI key.
 | Key under `[run]` | What to set |
 | --- | --- |
 | `stage` | `all` runs `measure`, `fit`, and `pull` in order and is the default. `measure` creates the binary measurement snapshot. `fit` reads it and writes the full chain and profile draws. `pull` reads both stages and exports the figures and table. Use `--stage` to override the INI for one launch. |
-| `group-list`, `shear-list` | Paths to the two input lists, required for `measure` and `all`. The defaults are `group_catalogs.list` and `shear_catalogs.list` in the launch directory. [Input formats](INPUTS.md) |
+| `group-entry` | `list` (compiled default) loads Group, Galaxy and Member files. `file` loads one precomputed group table. |
+| `group-list`, `group-file` | Both paths may be set. Only the selected path is read. The default list is `group_catalogs.list`. File mode requires an explicit `group-file`. [Input formats](INPUTS.md) |
+| `shear-list` | Path to the shear list (default `shear_catalogs.list`) for both lens input modes. |
 | `output-dir` | Optional result directory. The measurement snapshot goes in `measurement/`, the two fit archives go in `fit/<prefix>/`, and plots and the ESD table go in the result directory. |
 | `output` | Name of the exported ESD table and source of the shared file prefix, by default `ESD_results.dat`. Use a filename with `output-dir`. With `output-dir` omitted, the parent of `output` serves as the result directory. |
-| `cache` | Optional path to save and reuse resolved centers. LWC and NWC add `_lwc` or `_nwc` before the extension. |
+| `cache` | Optional path to save and reuse resolved centers. Non-BCG centers add `_group`, `_lwc` or `_nwc` before the extension. |
 | `scratch-dir` | Directory for temporary files. The default is `.bcg_scratch` inside `output-dir` or beside the ESD table when `output-dir` is omitted. On a multi-node run, use a shared location with sufficient free space. |
 | `memory-mb` | Buffer budget per process in MiB. Default `512`, minimum `64`. |
 
@@ -20,7 +22,7 @@ The release archive includes an annotated template with every supported INI key.
 
 | Key under `[measurement]` | Default | What to set |
 | --- | --- | --- |
-| `center` | `bcg` | `bcg` for the brightest member, `lwc` for the luminosity-weighted center, or `nwc` for the number-weighted center. |
+| `center` | `bcg` | `bcg` for the brightest member, `lwc` for the luminosity-weighted center, `nwc` for the number-weighted center, or `group` for the catalog position in a single file. |
 | `z-min`, `z-max` | `0.3`, `0.4` | Group redshift range. The lower limit is included and the upper limit is excluded. |
 | `logm-min`, `logm-max` | `13.0`, `14.2` | Group catalog mass range in base-10 log of solar masses divided by `h`. The lower limit is included and the upper limit is excluded. |
 | `r-min`, `r-max` | `0.1`, `100.0` | Projected radius range in comoving Mpc divided by `h`. The lower limit is included and the upper limit is excluded. |
@@ -53,6 +55,20 @@ Set `[random_catalog] enabled = true` during measurement to subtract the random-
 | `zp` | `3` | One-based lens redshift column. Rows are selected in `[z-min, z-max)`. |
 
 Fit and pull recover the correction from the measurement snapshot. For pair-weighted covariance, the deletion weights come from the real lens sample. The fit's lens summary and reduced-shear response also come from the real lens sample.
+
+## Single group table columns
+
+`group-entry = file` uses `[group_file_columns]`. The separate Group, Galaxy and Member column sections apply only in list mode. [Single-table example and required columns](INPUTS.md#single-group-table)
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `fmt-delimiter` | `whitespace` | Choose `whitespace`, `comma` or `tab`. |
+| `fmt-header` | `false` | Set `true` to read column names from the first line. Without a header, only positive one-based numbers are allowed. |
+| `fmt-mass-format` | `log10` | Choose `log10` or `linear` for both mass fields. Halo masses use solar masses divided by `h`. |
+| `fmt-stellar-mass-format` | blank | Override the format for BCG stellar mass only. |
+| `fmt-stellar-mass-unit` | `h2_msun` | Choose `h2_msun` (Msun/h²), `h1_msun` (Msun/h) or `msun` (Msun). |
+
+Map each `grp-*` key with the same selectors as [shear columns](#shear-columns). Use lowercase letters, digits and hyphens in keys. Header names retain their original spelling. Every nonempty selector is validated. A blank or omitted mapping is allowed unless the center, sample limits or an active cut needs that field. Any additional numeric column can use a custom key such as ``grp-richness = `Ngal`, 13``.
 
 ## Group, Galaxy, and Member columns
 
@@ -109,7 +125,7 @@ Additional keys such as ``ext-expo-chi2 = `Chi2` `` and ``ext-mag-i = `MAG_I` ``
 
 Source cuts default to disabled. The example INI explicitly enables the previous example thresholds and uses inclusive endpoints. Required coordinate and numerical validity checks and the lens–source pairing criteria apply independently.
 
-Use `cut-<name> = [expression, lower limit, upper limit]` under `[cut]`. Quote every column reference with backticks and include its full `int-*` or `ext-*` key.
+Use `cut-<name> = [expression, lower limit, upper limit]` under `[cut]`. Quote every column reference with backticks and include the full configuration key. Each enabled rule acts on one group row (`grp-*`) or one source row (`int-*` and `ext-*`). Use separate rules for groups and sources. Group rules require `group-entry = file` and run before pairing. They use raw input values and apply in addition to the measurement redshift and log-mass limits. A rule can use any mapped quantity, including a coordinate from an unselected center.
 
 ```ini
 [cut]

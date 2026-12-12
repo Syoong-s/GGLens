@@ -170,6 +170,40 @@ def repeat_lenses(inputs, prefix, copies, ra_step=0.0):
         (inputs / f"{prefix}-{name}.dat").write_text(original + "".join(extra))
 
 
+def check_single_group(root, run):
+    inputs = root / "inputs"
+    ra = [row.split()[1] for row in (inputs / "galaxies.dat").read_text().splitlines()]
+    (inputs / "one.dat").write_text("".join(
+        f"{i} {a} 0 .35 13.5 {a} 0 11 {a} 0 {a} 0 5\n" for i, a in enumerate(ra, 1))
+        + "99 10 0 .35 13.5 10 0 11 10 0 10 0 1\n")
+    common = "[run]\noutput = sample.dat\noutput-dir = "
+    # The single table does not carry the optional Galaxy photometry code.
+    run("triple", common + "triple\n" + CATALOG_SETTINGS +
+        "[galaxy_columns]\nphotometry-select = 0\n", "--stage", "measure")
+    direct = "group-entry = file\ngroup-file = inputs/one.dat\n" + CATALOG_SETTINGS
+    direct += """[group_file_columns]
+fmt-header = false
+grp-id = 1
+grp-ra = 2
+grp-dec = 3
+grp-zp = 4
+grp-log-halo-mass = 5
+grp-bcg-ra = 6
+grp-bcg-dec = 7
+grp-log-stellar-mass = 8
+grp-richness = 13
+[cut]
+cut-richness = [`grp-richness`, 5, null]
+cut-source = [`ext-zp`, 0, 5]
+"""
+    run("single", common + "single\n" + direct, "--stage", "measure")
+    assert measurement_path(root / "single").read_bytes() == measurement_path(root / "triple").read_bytes()
+    catalog = direct.replace("[measurement]", "[measurement]\ncenter = group")
+    run("group", common + "group\n" + catalog + FIT_SETTINGS)
+    table = (root / "group/sample.dat").read_text()
+    assert "# center=group " in table and "mean_Mstar_Msun_over_h=0.000" in table
+
+
 def check_streamed_pairs(root, run):
     copies = 32
     repeat_lenses(root / "inputs", "streamed", copies)
@@ -688,6 +722,7 @@ def main():
         check_lossless_codec(root)
         write_inputs(root / "inputs")
         check_photometric_selection(root, run)
+        check_single_group(root, run)
         check_streamed_pairs(root, run)
         check_sparse_lens(root, run)
         check_fd_points(root, run)

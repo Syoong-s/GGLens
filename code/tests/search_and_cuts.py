@@ -41,7 +41,11 @@ def check_example_coverage(code):
     assert {f"ext-{key}" for key in ("ra", "dec", "zp", "zp-err", "mag-stellar-locus",
                                     "expo-num", "ccd-num", "expo-chi2")} <= set(example["external_columns"])
     assert list(example["shear_columns"].items()) == [(f"int-{name}", f"`{name}`") for name in NAMES]
-    fixed = {key for key in actual if not key.startswith(("external_columns.ext-", "shear_columns.int-", "cut.cut-"))}
+    assert example["run"]["group-entry"] == "list"
+    group_fields = "id ra dec zp log-halo-mass bcg-ra bcg-dec log-stellar-mass lwc-ra lwc-dec nwc-ra nwc-dec"
+    assert {"grp-" + key for key in group_fields.split()} <= set(example["group_file_columns"])
+    fixed = {key for key in actual if not key.startswith(
+        ("external_columns.ext-", "shear_columns.int-", "group_file_columns.grp-", "cut.cut-"))}
     assert fixed == supported, (supported - fixed, fixed - supported)
 
 
@@ -151,6 +155,19 @@ cut-tag = [`ext-comma-name`, 13, 13]
         run(COLUMNS.replace("ext-ra = `ra`", "ext-ra = 16"), duplicate,
             error="header has 15 columns")
 
+        # Exercise int-* selectors independently of external and group settings.
+        for selector in ("`g1`", "4", "`G1`, 4", "4, `g1`"):
+            config = COLUMNS.replace("int-g1 = `g1`", "int-g1 = " + selector)
+            assert run(config, catalog, ranks=3)["rows"] == [112, 0]
+        run(COLUMNS.replace("int-g1 = `g1`", "int-g1 = `g1`, 5"), catalog,
+            error="Header mismatch for shear_columns.int-g1")
+        run(COLUMNS.replace("int-g1 = `g1`", "int-g1 = "), catalog,
+            error="Missing or empty column mapping shear_columns.int-g1")
+        for selector in ("0", "-1", "`g1`, 4, 4", "`g1`, `g2`", "4,"):
+            run(COLUMNS.replace("int-g1 = `g1`", "int-g1 = " + selector), catalog,
+                error="Invalid value for shear_columns.int-g1")
+        assert run(COLUMNS + "int-spare = \n", catalog)["rows"] == [112, 0]
+
         # A group reader buffers the first row until it can inspect the next row.
         # Delivery before a second-row parse error proves the direct reader ran.
         malformed = root / "malformed.dat"
@@ -190,7 +207,7 @@ cut-disabled = [`int-absent`, null, -9999.0]
             assert run(both.format(limit), mapped, ranks=3)["rows"] == [1, 0]
         assert run(mapped_settings + "[cut]\ncut-short = [`int-area` == 0 || 1/`int-area` > 0, 1, 1]\n",
                    mapped)["rows"] == [4, 0]
-        for expression, error in (("int-flux", "unquoted column"), ("`flux`", "full int-* or ext-*"),
+        for expression, error in (("int-flux", "unquoted column"), ("`flux`", "full int-*, ext-* or grp-*"),
                                   ("`int-absent`", "Missing or empty column mapping"),
                                   ("`int-flux", "unclosed backtick"), ("sqrt(1, 2)", "expected ')'"),
                                   ("1e999", "expected a finite number")):

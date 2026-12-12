@@ -30,7 +30,8 @@ struct RandomCatalog {
 // ==========================================
 struct Config {
     Stage stage = Stage::all;
-    std::string group_list = defaults::group_list, shear_list = defaults::shear_list;
+    bcg::GroupEntry group_entry = defaults::group_entry;
+    std::string group_list = defaults::group_list, group_file, shear_list = defaults::shear_list;
     std::string output = defaults::output, output_dir, cache = defaults::cache;
     std::string scratch_dir = defaults::scratch_dir;
     bcg::Center center = defaults::center;
@@ -63,6 +64,7 @@ struct Config {
     std::string fit_plot = defaults::fit_plot, plot_title = defaults::plot_title;
     std::string posterior_plot, fd_plot;
     bcg::LensColumns lens_columns = defaults::lens_columns;
+    bcg::GroupFileColumns group_file_columns;
     RandomCatalog random_catalog;
     bcg::ShearColumns shear_columns; // int-* and ext-* mappings in the combined catalog.
     bcg::Cuts cuts;

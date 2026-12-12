@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <optional>
 #include <vector>
 
 namespace bcg {
@@ -20,6 +21,17 @@ struct CutInstruction {
     CutOp op;
     int index = 0;
     double value = 0;
+};
+
+struct ExpressionCut {
+    std::string key, expression;
+    int line;
+    std::optional<double> low, high;
+};
+
+struct CutRule {
+    std::vector<CutInstruction> code;
+    double low, high;
 };
 
 std::vector<CutInstruction> compile_cut_expression(

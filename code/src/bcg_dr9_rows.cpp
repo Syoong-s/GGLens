@@ -3,10 +3,14 @@
 
 namespace bcg {
 namespace {
-int first_row_width(const std::string &path, const CatalogTextFormat &format) {
+int first_row_width(const std::string &path, const CatalogTextFormat &format, std::string *header = nullptr) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open catalog: " + path);
-    if (format.header) in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    if (format.header) {
+        if (!header) in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        else if (!std::getline(in, *header) || trim(*header).empty())
+            throw std::runtime_error("Empty group header: " + path);
+    }
     std::string line;
     while (std::getline(in, line)) {
         if (!is_catalog_data_row(line)) continue;
@@ -21,6 +25,24 @@ int first_row_width(const std::string &path, const CatalogTextFormat &format) {
     throw std::runtime_error("No data row in first catalog: " + path);
 }
 
+std::vector<std::string> group_header_fields(std::string_view line, CatalogDelimiter delimiter) {
+    const auto start = line.find_first_not_of(catalog_whitespace);
+    if (start != std::string_view::npos && line[start] == '#') line.remove_prefix(start + 1);
+    std::vector<std::string> fields;
+    for (;;) {
+        auto field = take_catalog_field(line, delimiter);
+        if (!field.data()) break;
+        std::string name(trim_catalog_field(field));
+        if (delimiter == CatalogDelimiter::comma && name.size() >= 2 && name.front() == '"' && name.back() == '"') {
+            name = name.substr(1, name.size() - 2);
+            for (auto pos = name.find("\"\""); pos != std::string::npos; pos = name.find("\"\"", pos + 1))
+                name.erase(pos, 1);
+        }
+        fields.push_back(std::move(name));
+    }
+    return fields;
+}
+
 int resolve_column(int column, int width, const char *key, bool allow_zero = false) {
     if (column == 0 && allow_zero) return 0;
     const int resolved = column < 0 ? width + column + 1 : column;
@@ -31,6 +53,71 @@ int resolve_column(int column, int width, const char *key, bool allow_zero = fal
     return resolved;
 }
 } // namespace
+
+GroupColumns read_group_file_columns(const std::vector<CatalogTriple> &triples,
+                                     const GroupFileColumns &settings, Center center, MPI_Comm comm) {
+    int rank = 0, width = 0;
+    MPI_Comm_rank(comm, &rank);
+    std::vector<std::string> metadata;
+    if (!rank) {
+        const auto &path = triples.front().group;
+        std::string header;
+        width = first_row_width(path, settings.text, &header);
+        metadata.push_back(path);
+        if (settings.text.header) metadata.push_back(std::move(header));
+    }
+    MPI_Bcast(&width, 1, MPI_INT, 0, comm);
+    broadcast_paths(metadata, comm);
+    const auto &path = metadata.at(0);
+    std::vector<std::string> header;
+    if (settings.text.header) {
+        header = group_header_fields(metadata.at(1), settings.text.delimiter);
+        if (header.size() != static_cast<std::size_t>(width))
+            throw std::runtime_error("Group header and first row have different column counts: " + path);
+    }
+    const auto mapped = resolve_catalog_columns(path, settings.mappings, header, width, true);
+    std::unordered_set<int> assigned;
+    const auto bind = [&](const std::string &key) {
+        const int column = require_column(mapped, key, path) + 1;
+        if (!assigned.insert(column).second)
+            throw std::runtime_error("Group column assigned twice: " + std::to_string(column) +
+                                     " while assigning " + key + ": " + path);
+        return column;
+    };
+    GroupColumns group{};
+    group.text = settings.text;
+    group.mass_format = settings.mass_format;
+    group.id = mapped.count("grp-id") ? bind("grp-id") : 0;
+    group.redshift = bind("grp-zp");
+    group.halo_mass = bind("grp-log-halo-mass");
+    auto &d = group.direct.emplace();
+    d.stellar_unit = settings.stellar_unit;
+    d.stellar_format = settings.stellar_format.value_or(settings.mass_format);
+    const std::string prefix = center == Center::group ? "grp-" : "grp-" + std::string(center_name(center)) + "-";
+    d.ra = bind(prefix + "ra");
+    d.dec = bind(prefix + "dec");
+    if (center == Center::bcg) d.stellar_mass = bind("grp-log-stellar-mass");
+
+    // Repeated references and aliases share one input slot, even across cut rules.
+    for (const auto &cut : settings.cuts) {
+        try {
+            auto code = compile_cut_expression(cut.expression, [&](const std::string &key) {
+                if (key.compare(0, 4, "grp-") != 0)
+                    throw std::invalid_argument("Cannot mix grp-* and int-*/ext-* in the same cut");
+                const int column = require_column(mapped, key, path) + 1;
+                const auto it = std::find(d.cut_columns.begin(), d.cut_columns.end(), column);
+                const int slot = static_cast<int>(it - d.cut_columns.begin());
+                if (it == d.cut_columns.end()) d.cut_columns.push_back(column);
+                return slot;
+            });
+            const double inf = std::numeric_limits<double>::infinity();
+            d.rules.push_back({std::move(code), cut.low.value_or(-inf), cut.high.value_or(inf)});
+        } catch (const std::invalid_argument &error) {
+            throw std::runtime_error("INI line " + std::to_string(cut.line) + ": " + cut.key + ": " + error.what());
+        }
+    }
+    return group;
+}
 
 LensColumns read_lens_columns(const std::vector<CatalogTriple> &triples,
                               LensColumns columns, Center center, MPI_Comm comm) {

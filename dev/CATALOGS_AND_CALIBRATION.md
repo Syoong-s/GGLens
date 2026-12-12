@@ -1,5 +1,9 @@
 # Catalogs and calibration
 
+## Precomputed group centers
+
+`group-entry = file` reads one table and bypasses member and galaxy joins. The group reader and the shear reader share [selector resolution](../code/src/bcg_column_mapping.cpp). The group reader binds the active center, sample fields and enabled group cuts before checking the lens cache. The single-table cache key includes the cut input positions, compiled operations and bounds. Group rows are filtered before the selected centers are gathered. [Configuration](../doc/INPUTS.md#single-group-table)
+
 ## Lens catalog joins
 
 The manifest scopes selected groups by `(block ID, Group ID)`. Rank 0 resolves catalog paths against the manifest directory and broadcasts the widths from the first data row of the first Group, Galaxy, and Member files. Each rank resolves the active column positions once. The Group scan applies half-open redshift and catalog-mass limits. It retains Group ID, group redshift, and the selection mass. The selected groups are gathered before resolving coordinates. [Column resolution](../code/src/bcg_dr9_rows.cpp)

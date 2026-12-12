@@ -13,12 +13,6 @@ constexpr bool cut_enabled(double threshold) {
     return threshold >= -999.0;
 }
 
-struct ExpressionCut {
-    std::string key, expression;
-    int line;
-    std::optional<double> low, high;
-};
-
 // ==========================================
 // Structure: Cuts
 // Method: Keep the configured cuts and their shared column dependencies together.

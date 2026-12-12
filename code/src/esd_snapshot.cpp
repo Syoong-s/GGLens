@@ -224,7 +224,7 @@ Measurement read_measurement(const bcg::fs::path &path) {
         const auto center = in.get<std::uint32_t>();
         const auto n = in.get<std::uint32_t>();
         const auto regions = in.get<std::uint32_t>();
-        if (center > static_cast<std::uint32_t>(bcg::Center::nwc) || n < 1 || n > max_radial_bins ||
+        if (center > static_cast<std::uint32_t>(bcg::Center::group) || n < 1 || n > max_radial_bins ||
             regions < 2 || regions >= std::numeric_limits<int>::max())
             throw std::runtime_error("Invalid measurement dimensions");
 

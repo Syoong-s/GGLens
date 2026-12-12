@@ -117,8 +117,8 @@ std::vector<int> parse_ccd_cut(const std::string &value) {
 // Function: parse_column_mapping
 // Method: Decode a backtick-quoted name, a one-based position, or one of each.
 // ==========================================
-bcg::ShearColumnMapping parse_column_mapping(const std::string &value) {
-    bcg::ShearColumnMapping mapping;
+bcg::ColumnMapping parse_column_mapping(const std::string &value) {
+    bcg::ColumnMapping mapping;
     if (value.empty()) return mapping;
     for (std::size_t start = 0;;) {
         start = value.find_first_not_of(" \t\r\n", start);
@@ -175,11 +175,15 @@ std::optional<bcg::ExpressionCut> parse_expression_cut(const std::string &key, c
 // ==========================================
 void apply_ini(Config &c, const std::string &text) {
     using Setting = std::variant<std::string *, double *, int *, bool *, Stage *, std::optional<JackknifeWeight> *, bcg::Center *,
-                                 std::vector<int> *, bcg::CatalogDelimiter *, bcg::MassFormat *, bcg::StellarMassUnit *>;
+                                 std::vector<int> *, bcg::CatalogDelimiter *, bcg::MassFormat *,
+                                 std::optional<bcg::MassFormat> *, bcg::StellarMassUnit *, bcg::GroupEntry *>;
     auto &[group, galaxy, member] = c.lens_columns;
+    auto &file = c.group_file_columns;
     const std::unordered_map<std::string, Setting> settings{
         {"run.stage", &c.stage},
+        {"run.group-entry", &c.group_entry},
         {"run.group-list", &c.group_list},
+        {"run.group-file", &c.group_file},
         {"run.shear-list", &c.shear_list},
         {"run.output", &c.output},
         {"run.output-dir", &c.output_dir},
@@ -220,6 +224,11 @@ void apply_ini(Config &c, const std::string &text) {
         {"group_columns.delimiter", &group.text.delimiter},
         {"group_columns.header", &group.text.header},
         {"group_columns.mass-format", &group.mass_format},
+        {"group_file_columns.fmt-delimiter", &file.text.delimiter},
+        {"group_file_columns.fmt-header", &file.text.header},
+        {"group_file_columns.fmt-mass-format", &file.mass_format},
+        {"group_file_columns.fmt-stellar-mass-format", &file.stellar_format},
+        {"group_file_columns.fmt-stellar-mass-unit", &file.stellar_unit},
         {"galaxy_columns.id", &galaxy.id},
         {"galaxy_columns.ra", &galaxy.ra},
         {"galaxy_columns.dec", &galaxy.dec},
@@ -267,7 +276,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"plots.title", &c.plot_title},
     };
     const std::unordered_set<std::string> sections{
-        "run", "measurement", "group_columns", "galaxy_columns", "member_columns",
+        "run", "measurement", "group_columns", "group_file_columns", "galaxy_columns", "member_columns",
         "calibration", "shear_columns", "external_columns", "cut", "fit", "plots", "random_catalog"
     };
     std::unordered_set<std::string> seen;
@@ -293,18 +302,27 @@ void apply_ini(Config &c, const std::string &text) {
         const auto found = settings.find(key);
         const bool shear = section == "shear_columns" && name.size() > 4 && name.compare(0, 4, "int-") == 0;
         const bool external = section == "external_columns" && name.size() > 4 && name.compare(0, 4, "ext-") == 0;
+        const bool grp = section == "group_file_columns" && name.size() > 4 && name.compare(0, 4, "grp-") == 0;
+        if (grp && (name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos ||
+                    name.back() == '-' || name.find("--") != std::string::npos))
+            throw error("Use lowercase letters, digits and single hyphens in " + key);
         const bool expression = section == "cut" && name.size() > 4 && name.compare(0, 4, "cut-") == 0;
-        if (found == settings.end() && !shear && !external && !expression) throw error("Unknown setting " + key);
+        if (found == settings.end() && !shear && !external && !grp && !expression) throw error("Unknown setting " + key);
         if (!seen.insert(key).second) throw error("Repeated setting " + key);
-        const auto value = parse_ini_value(line.substr(equal + 1), !(shear || external));
+        const auto value = parse_ini_value(line.substr(equal + 1), !(shear || external || grp));
         try {
-            if (shear || external) {
-                c.shear_columns.emplace(name, parse_column_mapping(value));
+            if (shear || external || grp) {
+                auto &mappings = grp ? file.mappings : c.shear_columns;
+                mappings.emplace(name, parse_column_mapping(value));
                 continue;
             }
             if (expression) {
-                if (auto rule = parse_expression_cut(key, value, lineno))
-                    c.cuts.expressions.push_back(std::move(*rule));
+                if (auto rule = parse_expression_cut(key, value, lineno)) {
+                    // Group and source rows are evaluated independently, before pairing.
+                    const bool group_cut = rule->expression.find("`grp-") != std::string::npos;
+                    auto &rules = group_cut ? file.cuts : c.cuts.expressions;
+                    rules.push_back(std::move(*rule));
+                }
                 continue;
             }
             std::visit([&](auto dest) {
@@ -326,7 +344,15 @@ void apply_ini(Config &c, const std::string &text) {
                     else if (value == "comma") *dest = bcg::CatalogDelimiter::comma;
                     else if (value == "tab") *dest = bcg::CatalogDelimiter::tab;
                     else throw std::invalid_argument("expected whitespace, comma or tab");
-                } else if constexpr (std::is_same_v<T, bcg::MassFormat>) {
+                } else if constexpr (std::is_same_v<T, bcg::GroupEntry>) {
+                    if (value == "list") *dest = bcg::GroupEntry::list;
+                    else if (value == "file") *dest = bcg::GroupEntry::file;
+                    else throw std::invalid_argument("expected list or file");
+                } else if constexpr (std::is_same_v<T, bcg::MassFormat> ||
+                                     std::is_same_v<T, std::optional<bcg::MassFormat>>) {
+                    if constexpr (std::is_same_v<T, std::optional<bcg::MassFormat>>) {
+                        if (value.empty()) { dest->reset(); return; }
+                    }
                     if (value == "log10") *dest = bcg::MassFormat::log10;
                     else if (value == "linear") *dest = bcg::MassFormat::linear;
                     else throw std::invalid_argument("expected log10 or linear");
@@ -361,8 +387,15 @@ void validate_measurement_config(Config &c) {
     if (!c.self_calibrate) c.calibration.validate();
     if (c.reduced_shear_diagnostics && !c.reduced_shear_response)
         throw std::runtime_error("measurement.reduced-shear-diagnostics requires reduced-shear-response=true");
-    if (c.group_list.empty() || c.shear_list.empty())
-        throw std::runtime_error("run.group-list and run.shear-list must be set for measurement");
+    const bool from_file = c.group_entry == bcg::GroupEntry::file;
+    if (from_file ? c.group_file.empty() : c.group_list.empty())
+        throw std::runtime_error(from_file ? "group-entry=file requires run.group-file" :
+                                            "group-entry=list requires run.group-list");
+    if (c.shear_list.empty()) throw std::runtime_error("Set run.shear-list for measurement");
+    if (!from_file && c.center == bcg::Center::group)
+        throw std::runtime_error("center=group requires group-entry=file");
+    if (!from_file && !c.group_file_columns.cuts.empty())
+        throw std::runtime_error("A grp-* cut requires group-entry=file");
     validate_cosmology(c.cosmology);
     if (!(c.zmin >= 0 && c.zmax > c.zmin && c.mmax > c.mmin && c.rmin > 0 && c.rmax > c.rmin &&
           c.dzmin >= 0 && c.n_r_bins >= 1 && c.n_jack >= 2 && c.pdf_bins > 0))
@@ -482,6 +515,7 @@ void resolve_outputs(Config &c, int rank) {
             require_distinct(c.posterior_plot);
         }
         if (measures) {
+            if (c.group_entry == bcg::GroupEntry::file) require_distinct(c.group_file);
             if (!renders) require_distinct(c.output);
             require_distinct(c.cache);
             require_distinct(c.fd_points_output);
