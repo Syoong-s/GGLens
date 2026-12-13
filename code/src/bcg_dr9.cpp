@@ -24,35 +24,51 @@ struct Galaxy {
 std::vector<Lens> select_dr9_groups(const CatalogTriple &triple, const GroupColumns &columns,
                                     double zmin, double zmax, double mmin, double mmax, MPI_Comm comm) {
     std::vector<Lens> local;
-    std::vector<double> values(columns.direct ? columns.direct->cut_columns.size() : 0), stack;
+    // Single-table cuts and measurements share zero-based physical column indices.
+    std::vector<double> values(columns.direct ? columns.direct->mapped_columns.back() : 0), stack;
     const auto rows = read_dr9_range(triple.group, columns.text, comm, [&](Dr9Fields &row, std::int64_t number) {
         Lens lens;
-        lens.id = columns.id == 0 ? number : row.number<std::int64_t>(columns.id);
-        lens.z = row.number<double>(columns.redshift);
+        lens.id = number;
+        if (columns.direct) {
+            bool valid = true;
+            for (const int column : columns.direct->mapped_columns) {
+                const double value = row.mapped_number(column);
+                values[column - 1] = value;
+                // Keep parsing so a malformed field cannot hide behind a rejected value.
+                if (!valid_catalog_value(value)) {
+                    valid = false;
+                } else if (column == columns.id) {
+                    // Parse the original token for exact 64-bit IDs, even on otherwise rejected rows.
+                    lens.id = row.number<std::int64_t>(column);
+                }
+            }
+            if (!valid) return;
+        } else if (columns.id) {
+            lens.id = row.number<std::int64_t>(columns.id);
+        }
+        const auto read_value = [&](int column) {
+            return columns.direct ? values[column - 1] : row.number<double>(column);
+        };
+        lens.z = read_value(columns.redshift);
         if (!(lens.z >= zmin && lens.z < zmax)) return;
-        const double mass = row.number<double>(columns.halo_mass);
+        const double mass = read_value(columns.halo_mass);
         if (columns.mass_format == MassFormat::linear && !(mass > 0)) return;
         lens.log_mh = columns.mass_format == MassFormat::linear ? std::log10(mass) : mass;
         if (!(lens.log_mh >= mmin && lens.log_mh < mmax)) return;
         if (columns.direct) {
-            const auto &d = *columns.direct;
-            for (std::size_t i = 0; i < values.size(); ++i) {
-                values[i] = row.number<double>(d.cut_columns[i]);
-                if (!std::isfinite(values[i])) return;
-            }
-            for (const auto &rule : d.rules)
+            for (const auto &rule : columns.direct->rules)
                 if (!evaluate_cut_expression(rule.code, values, stack, rule.low, rule.high)) return;
         }
         if (lens.id <= 0) throw std::runtime_error("Invalid selected Group ID in " + triple.group);
         lens.catalog_id = triple.id;
         if (columns.direct) {
             const auto &d = *columns.direct;
-            lens.ra = row.number<double>(d.ra);
-            lens.dec = row.number<double>(d.dec);
+            lens.ra = read_value(d.ra);
+            lens.dec = read_value(d.dec);
             if (!(lens.ra >= 0 && lens.ra < 360 && lens.dec >= -90 && lens.dec <= 90))
                 throw std::runtime_error("Invalid group-file coordinates in " + triple.group);
             if (d.stellar_mass) {
-                const double stellar = row.number<double>(d.stellar_mass);
+                const double stellar = read_value(d.stellar_mass);
                 lens.stellar_mass = d.stellar_format == MassFormat::log10 ? std::pow(10.0, stellar) : stellar;
                 if (!(lens.stellar_mass > 0 && std::isfinite(lens.stellar_mass)))
                     throw std::runtime_error("Invalid BCG stellar mass in " + triple.group);

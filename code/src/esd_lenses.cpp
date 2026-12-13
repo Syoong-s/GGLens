@@ -62,8 +62,8 @@ std::vector<bcg::Lens> load_lenses(const Config &cfg, MPI_Comm comm) {
         lenses.insert(lenses.end(), selected.begin(), selected.end());
     }
     if (lenses.empty())
-        throw std::runtime_error(cfg.group_file_columns.cuts.empty() ? "No groups pass the redshift and mass cuts" :
-                                                                       "No groups pass the redshift, mass and grp-* cuts");
+        throw std::runtime_error(from_file ? "No groups survive mapped column validation and sample cuts" :
+                                             "No groups pass the redshift and mass cuts");
     if (!columns.group.direct) {
         if (cfg.center == bcg::Center::bcg) bcg::resolve_dr9_galaxies(triples, columns.galaxy, lenses, comm);
         else bcg::resolve_dr9_centroids(triples, columns, lenses, comm);

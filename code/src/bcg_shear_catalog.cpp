@@ -29,6 +29,7 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
                                                 static_cast<int>(header_columns.size()), false);
     ShearLayout layout;
     layout.columns.resize(header_columns.size());
+    for (const auto &entry : mapped) layout.columns[entry.second].mapped = true;
     const auto resolve = [&](const std::string &key) { return require_column(mapped, key, path); };
     const auto assign = [&](const char *key, Field field) {
         const int index = resolve(key);
@@ -76,7 +77,7 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
 
 // ==========================================
 // Function: parse_shear_values
-// Method: Decode used columns once and keep finite rows in the duplicate stream.
+// Method: Validate every mapped column before duplicate grouping and selection.
 // ==========================================
 bool parse_shear_values(const std::string &line, ShearRow &row, const ShearLayout &layout,
                         std::vector<double> &values, const std::string &path, std::size_t lineno) {
@@ -88,13 +89,12 @@ bool parse_shear_values(const std::string &line, ShearRow &row, const ShearLayou
         const char *start = p;
         while (*p && *p != '#' && !std::isspace(static_cast<unsigned char>(*p))) ++p;
         const auto &column = layout.columns[i];
-        if (column.used()) {
-            char *end = nullptr;
-            const double value = std::strtod(start, &end);
-            if (end == start || end != p)
+        if (column.mapped) {
+            double value;
+            if (!parse_mapped_number(start, p, value))
                 throw std::runtime_error("Invalid numeric shear value at " + path + ":" +
                     std::to_string(lineno) + ", column " + std::to_string(i + 1));
-            if (!std::isfinite(value) || std::abs(value) > 1e300) finite_row = false;
+            if (!valid_catalog_value(value)) finite_row = false;
             if (column.destination >= 0) row.values[static_cast<std::size_t>(column.destination)] = value;
             if (column.expression_input) values[i] = value;
         }

@@ -2,6 +2,12 @@
 
 Set `shear-list` and `group-entry` in `[run]`. The compiled default `list` reads `group-list`. Select `file` to read `group-file`. Both paths may stay in one INI. The reader opens only the selected input. Use plain text with one record per line.
 
+## Numeric validation
+
+The shear reader checks every nonempty `int-*` and `ext-*` mapping. With `group-entry = file`, the single group table reader also checks every nonempty `grp-*` mapping, including the ID and coordinates of inactive centers. A name, a position, or both enable validation even when the corresponding cut is disabled. Leave a mapping blank or omit it to ignore the column, provided no other mapping refers to it.
+
+Before selection, the reader skips the entire row if a mapped value is `NaN`, `+Inf`, `-Inf`, or has absolute value greater than `1e300`. Both `1e300` and `-1e300` pass this check. Missing or malformed mapped numbers stop the run, even if another field would exclude the row. The reader checks shear rows before counting duplicates. Single-table row IDs still count skipped data rows. The separate Group, Galaxy and Member files in list mode keep their own input rules.
+
 ## Single group table
 
 Each row supplies one group. A CSV with an extra richness column can look like this.

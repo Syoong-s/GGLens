@@ -25,12 +25,12 @@ struct GroupFileColumns {
     std::vector<ExpressionCut> cuts;
 };
 
-// Only the active center and the columns used by group cuts reach the reader.
+// All mappings participate in validation, independently of center and cuts.
 struct DirectCenter {
     int ra = 0, dec = 0, stellar_mass = 0;
     MassFormat stellar_format = MassFormat::log10;
     StellarMassUnit stellar_unit = StellarMassUnit::h2_msun;
-    std::vector<int> cut_columns; // One-based positions, indexed by compact expression slots.
+    std::vector<int> mapped_columns; // Sorted, unique, one-based physical positions.
     std::vector<CutRule> rules;
 };
 struct GroupColumns {

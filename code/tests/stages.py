@@ -317,7 +317,7 @@ ext-zp = `zp`
 ext-mag-stellar-locus = `locus`
 ext-mag-g = `mag_g`
 ext-mag-r = `mag_r`
-ext-mag-unused = `unused`
+ext-mag-unused =
 ext-mag-err-g = `magerr_g`
 ext-mag-err-r = `magerr_r`
 ext-zp-err = `zp_err`
@@ -346,6 +346,8 @@ cut-zp-err = [`ext-zp-err`, 0.025, 0.25]
             return fields[6], rows["count"].sum()
 
     assert measure("photometry", settings, 2) == (2 * repeats * 6, 2 * repeats * 3)
+    measure("photometry-mapped-text", settings.replace("ext-mag-unused =", "ext-mag-unused = `unused`"), 2,
+            error="Invalid numeric shear value")
     no_mag_errors = settings.replace("cut-mag-err-g = [`ext-mag-err-g`, 0.01, 0.05]", "cut-mag-err-g = null").replace(
         "cut-mag-err-r = [`ext-mag-err-r`, 0.06, 0.10]", "cut-mag-err-r = -9999.0"
     )

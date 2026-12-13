@@ -306,6 +306,52 @@ cut-mass = [log10(`grp-log-stellar-mass`), 10, 10]
     write([(*rows[1][:7], 0, *rows[1][8:])])
     run(settings, error="Invalid BCG stellar mass")
 
+    # Check all mapped positions, including the ID, inactive centers and custom fields.
+    def changed(column, token):
+        row = list(rows[1])
+        row[column - 1] = token
+        return row
+
+    invalid = [(1, "NaN"), (1, "-Inf"), (1, "1e301"), (4, "nan"), (5, "Inf"),
+               (6, "NaN"), (7, "+inf"), (8, "-1e301"), (9, "nan"), (3, "-inf"),
+               (13, "1e301"), (13, "1e999")]
+    write([changed(col, token) for col, token in invalid] +
+          [changed(13, "1e300"), (*rows[3][:-1], "-1e300")])
+    valid, _ = run(settings, 4)
+    assert [int(row[1]) for row in valid] == [2**53 + 1, 22]
+    assert run(settings)[0] == valid
+
+    # The effective validation set must invalidate a cache even with no active cuts.
+    write([changed(13, "NaN"), rows[3]])
+    blank = settings.replace("grp-richness = `N,gal`, 13", "grp-richness =")
+    assert len(run(blank)[0]) == 2
+    disabled = settings + "[cut]\ncut-off = [`grp-richness`, null, null]\n"
+    loaded, log = run(disabled, 4)
+    assert "from cache" not in log and loaded == filtered, log
+    assert "from cache" in run(disabled)[1]
+    assert len(run(blank)[0]) == 2
+    implicit, _ = run(settings.replace("grp-id = `ID`, 1", "grp-id ="), 4)
+    assert [row[1] for row in implicit] == ["2"]
+
+    # Unmapped text is harmless. Mapped text is an error even on rejected rows.
+    write([changed(13, "12bad"), rows[3]])
+    assert len(run(blank)[0]) == 2
+    run(settings, error="column 13: 12bad")
+    for z in ("NaN", 0.1):
+        bad = changed(13, "bad")
+        bad[3] = z
+        write([bad, rows[3]])
+        run(settings, error="column 13: bad")
+    for token in ("bad", "1.5", "9223372036854775808"):
+        write([changed(1, token), rows[3]])
+        run(settings, error=f"column 1: {token}")
+    write([(*changed(1, "1.5")[:-1], "NaN"), rows[3]])
+    run(settings, error="column 1: 1.5")
+    write([changed(13, ""), rows[3]])
+    run(settings, error="column 13:")
+    write([changed(13, "-inf")])
+    run(settings, error="No groups survive mapped column validation")
+
 
 def main():
     executable = Path(sys.argv[1]).resolve()

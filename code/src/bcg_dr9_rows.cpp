@@ -98,17 +98,18 @@ GroupColumns read_group_file_columns(const std::vector<CatalogTriple> &triples,
     d.dec = bind(prefix + "dec");
     if (center == Center::bcg) d.stellar_mass = bind("grp-log-stellar-mass");
 
-    // Repeated references and aliases share one input slot, even across cut rules.
+    // Validate aliases once and keep the cache key independent of map iteration order.
+    auto &positions = d.mapped_columns;
+    for (const auto &entry : mapped) positions.push_back(entry.second + 1);
+    std::sort(positions.begin(), positions.end());
+    positions.erase(std::unique(positions.begin(), positions.end()), positions.end());
+
     for (const auto &cut : settings.cuts) {
         try {
             auto code = compile_cut_expression(cut.expression, [&](const std::string &key) {
                 if (key.compare(0, 4, "grp-") != 0)
                     throw std::invalid_argument("Cannot mix grp-* and int-*/ext-* in the same cut");
-                const int column = require_column(mapped, key, path) + 1;
-                const auto it = std::find(d.cut_columns.begin(), d.cut_columns.end(), column);
-                const int slot = static_cast<int>(it - d.cut_columns.begin());
-                if (it == d.cut_columns.end()) d.cut_columns.push_back(column);
-                return slot;
+                return require_column(mapped, key, path);
             });
             const double inf = std::numeric_limits<double>::infinity();
             d.rules.push_back({std::move(code), cut.low.value_or(-inf), cut.high.value_or(inf)});

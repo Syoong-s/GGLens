@@ -28,9 +28,8 @@ struct ShearRow {
 struct ShearLayout {
     struct Column {
         int destination = -1;
+        bool mapped = false;
         bool expression_input = false;
-
-        bool used() const { return destination >= 0 || expression_input; }
     };
     std::vector<Column> columns;
     std::vector<CutRule> rules;

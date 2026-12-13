@@ -71,7 +71,7 @@ The measurement snapshot records the choice. Rerun `measure` or `all` to switch 
 | `fmt-stellar-mass-format` | blank | Override the format for BCG stellar mass only. |
 | `fmt-stellar-mass-unit` | `h2_msun` | Choose `h2_msun` (Msun/h²), `h1_msun` (Msun/h) or `msun` (Msun). |
 
-Map each `grp-*` key with the same selectors as [shear columns](#shear-columns). Use lowercase letters, digits and hyphens in keys. Header names retain their original spelling. Every nonempty selector is validated. A blank or omitted mapping is allowed unless the center, sample limits or an active cut needs that field. Any additional numeric column can use a custom key such as ``grp-richness = `Ngal`, 13``.
+Map each `grp-*` key with the same selectors as [shear columns](#shear-columns). Use lowercase letters, digits and hyphens in keys. Header names retain their original spelling. Every nonempty mapping enables [numeric validation](INPUTS.md#numeric-validation), including mappings for inactive centers. A blank or omitted mapping is allowed unless the center, sample limits or an active cut needs that field. Any additional numeric column can use a custom key such as ``grp-richness = `Ngal`, 13``.
 
 ## Group, Galaxy, and Member columns
 
@@ -108,7 +108,7 @@ Rank 0 resolves every nonempty mapping in `[shear_columns]` and `[external_colum
 
 Use the exact `int-*` or `ext-*` configuration key, including its capitalization, in an expression. Additional keys can map any numeric column. Blank mappings cannot be referenced by active rules.
 
-Measurement requires `int-g1`, `int-g2`, `int-de`, `int-h1`, `int-h2`, `int-gf1`, and `int-gf2`. The stellar-bar cut also requires `int-half_light_flux`, `int-half_light_area`, and `int-psf_FWHM`. The reader parses row values only for columns used by measurement or enabled cuts. [Input formats](INPUTS.md#shear-catalogs)
+Measurement requires `int-g1`, `int-g2`, `int-de`, `int-h1`, `int-h2`, `int-gf1`, and `int-gf2`. The stellar-bar cut also requires `int-half_light_flux`, `int-half_light_area`, and `int-psf_FWHM`. Every nonempty `int-*` and `ext-*` mapping enables [numeric validation](INPUTS.md#numeric-validation), even when all cuts are disabled. [Input formats](INPUTS.md#shear-catalogs)
 
 ### External columns
 

@@ -119,11 +119,28 @@ def main():
         groups = [f"{ra} 0 0.9 0.01 0.02 1 0 0 0 0\n" * size
                   for ra, size in zip(range(1, 5), (1, 5, 6, 100))]
         catalog.write_text(SHEAR_HEADER + "".join(groups))
-        # Disabled cuts also skip numeric parsing of present but unused columns.
+        # Mapping a column enables numeric validation even without a cut.
         unused = root / "unused.dat"
         unused.write_text(SHEAR_HEADER.rstrip() + " snr_f nstar imax jmax ccd\n"
                           "1 0 0.9 0.01 0.02 1 0 0 0 0 unused unused unused unused unused\n")
-        assert run(COLUMNS + "int-nstar = `nstar`\n", unused)["rows"] == [1, 0]
+        assert run(COLUMNS + "int-nstar =\n", unused)["rows"] == [1, 0]
+        assert run(COLUMNS + "int-nstar = `nstar`\n", unused)["rows"] == [0, 1]
+        validation = root / "validation.dat"
+        header = SHEAR_HEADER.rstrip() + " extra spare\n"
+        tokens = ("NaN", "+Inf", "-inf", "1e301", "-1e301", "1e999", "1e300", "-1e300")
+        validation.write_text(header + "".join(
+            f"{i} 0 .9 .01 .02 1 0 0 0 0 {token} ignored\n" for i, token in enumerate(tokens)))
+        assert run(COLUMNS, validation)["rows"] == [len(tokens), 0]
+        internal = COLUMNS + "int-extra = `extra`\n[cut]\ncut-off = [`int-extra`, null, null]\n"
+        external = COLUMNS.replace("[external_columns]", "[external_columns]\next-extra = 11")
+        for config in (internal, external):
+            assert run(config, validation, ranks=3)["rows"] == [2, 0]
+        # Invalid rows never count as duplicate detections. A bad token still raises
+        # an error even if an earlier field already disqualifies the row.
+        validation.write_text(header + groups[0].rstrip() + " NaN x\n" + groups[0].rstrip() + " 1 x\n")
+        assert run(internal + "max-dup = 1\n", validation)["rows"] == [1, 0]
+        validation.write_text(header + "nan 0 .9 .01 .02 1 0 0 0 0 42bad x\n")
+        assert run(external, validation)["rows"] == [0, 1]
         run(COLUMNS.replace("ext-ra = `ra`", "ext-ra = `missing_ra`"), unused,
             error="Missing shear header 'missing_ra' for external_columns.ext-ra")
         run(COLUMNS + "int-nstar = `nstar`\n", catalog, error="Missing shear header 'nstar' for shear_columns.int-nstar")

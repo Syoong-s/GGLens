@@ -2,7 +2,7 @@
 
 ## Precomputed group centers
 
-`group-entry = file` reads one table and bypasses member and galaxy joins. The group reader and the shear reader share [selector resolution](../code/src/bcg_column_mapping.cpp). The group reader binds the active center, sample fields and enabled group cuts before checking the lens cache. The single-table cache key includes the cut input positions, compiled operations and bounds. Group rows are filtered before the selected centers are gathered. [Configuration](../doc/INPUTS.md#single-group-table)
+`group-entry = file` reads one table and bypasses member and galaxy joins. The group reader and the shear reader share [selector resolution](../code/src/bcg_column_mapping.cpp) and [numeric validation](../doc/INPUTS.md#numeric-validation). Single-table readers validate every mapped position before sample selection, then use the original token for exact 64-bit ID parsing. Cuts use raw values indexed by physical column. The `direct-v3` cache key includes the sorted set of mapped positions, center fields, compiled operations and bounds. [Configuration](../doc/INPUTS.md#single-group-table)
 
 ## Lens catalog joins
 
@@ -20,7 +20,7 @@ The `DR9_LENSES_V3` cache key includes the resolved positions, text formats, and
 
 ## Source schema and cuts
 
-Rank 0 resolves nonempty `int-*` and `ext-*` mappings against the first shear header. It preserves all physical positions and reports ambiguous names only for name-only selectors. If a selector has both a name and a position, it checks the label at that position. The first file defines the column width and order for the run. Readers skip their headers and use the broadcast mapping. Non-finite parsed values or those with absolute value above `1e300` cause the row to be dropped. Malformed numeric values in used columns raise an error.
+Rank 0 resolves nonempty `int-*` and `ext-*` mappings against the first shear header. It preserves all physical positions and reports ambiguous names only for name-only selectors. If a selector has both a name and a position, it checks the label at that position. The first file defines the column width and order for the run. Readers skip their headers and validate every mapped position in the broadcast layout before duplicate grouping, including columns without a measurement destination or enabled cut.
 
 Each source file is assigned by list position modulo the number of source workers. Rank 0 joins the source read for a single-rank run. With `max-dup` enabled, the duplicate cut compares consecutive RA and Dec against the start of their current group to a tolerance of `1e-7` degree. Groups over the limit are dropped before per-row cuts. Duplicate grouping ends at each file boundary. By default the reader sends rows directly to selection without allocating a duplicate-group buffer.
 

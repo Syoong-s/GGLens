@@ -67,9 +67,9 @@ std::string catalog_fingerprint(const std::vector<CatalogTriple> &triples,
     if (group.direct) {
         const auto &d = *group.direct;
         const auto &path = triples.front().group;
-        out << "|direct-v2:" << d.ra << ':' << d.dec << ':' << d.stellar_mass << ':'
+        out << "|direct-v3:" << d.ra << ':' << d.dec << ':' << d.stellar_mass << ':'
             << static_cast<int>(d.stellar_format) << ':' << static_cast<int>(d.stellar_unit);
-        for (const int column : d.cut_columns) out << "|column:" << column;
+        for (const int column : d.mapped_columns) out << "|column:" << column;
         for (const auto &rule : d.rules) {
             out << "|cut:" << rule.low << ':' << rule.high;
             for (const auto &op : rule.code)

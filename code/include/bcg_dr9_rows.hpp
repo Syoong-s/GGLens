@@ -57,12 +57,13 @@ public:
         fields_.reserve(16);
     }
 
-    void reset(std::string_view line) {
+    void reset(const std::string &line) {
         remaining_ = line;
         fields_.clear();
     }
 
-    template<class T> T number(int column) {
+private:
+    std::string_view field_at(int column) {
         while (fields_.size() < static_cast<std::size_t>(column)) {
             const auto field = take_catalog_field(remaining_, delimiter_);
             if (!field.data())
@@ -77,6 +78,25 @@ public:
                 field = trim_catalog_field(field.substr(1, field.size() - 2));
             }
         }
+        return field;
+    }
+
+    [[noreturn]] void invalid_number(int column, std::string_view field) const {
+        throw std::runtime_error("Invalid numeric value in " + path_ + ", column " +
+                                 std::to_string(column) + ": " + std::string(field));
+    }
+
+public:
+    double mapped_number(int column) {
+        const auto field = field_at(column);
+        double value;
+        if (field.empty() || !parse_mapped_number(field.data(), field.data() + field.size(), value))
+            invalid_number(column, field);
+        return value;
+    }
+
+    template<class T> T number(int column) {
+        const auto field = field_at(column);
         if (!field.empty()) {
             T value{};
             const auto end = field.data() + field.size();
@@ -84,8 +104,7 @@ public:
             const auto parsed = std::from_chars(start, end, value);
             if (parsed.ec == std::errc() && parsed.ptr == end) return value;
         }
-        throw std::runtime_error("Invalid numeric value in " + path_ + ", column " +
-                                 std::to_string(column) + ": " + std::string(field));
+        invalid_number(column, field);
     }
 };
 
