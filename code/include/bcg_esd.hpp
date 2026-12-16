@@ -9,13 +9,26 @@ enum class JackknifeWeight : std::uint32_t { pair, equal };
 inline const char *weight_name(JackknifeWeight w) {
     return w == JackknifeWeight::pair ? "pair" : "equal";
 }
-enum class Stage { all, measure, fit, pull };
+enum class Stage { all, measure, fit, pull, diagnose };
 inline constexpr int max_radial_bins = 256;
 
 struct CosmologyParameters {
     double omega_m = defaults::omega_m, h = defaults::h, sigma8 = defaults::sigma8;
     double omega_b_h2 = defaults::omega_b_h2, spectral_index = defaults::spectral_index;
     double neutrino_mass = defaults::neutrino_mass;
+};
+
+// ==========================================
+// Structure: FdLineFit
+// Method: Describe the absolute-sigma weighted g=(1+m)*gf+c line.
+// ==========================================
+struct FdLineFit {
+    double m = 0, c = 0, sigma_m = 0, sigma_c = 0, covariance = 0, chi2 = 0;
+    int count = 0;
+};
+
+struct FitRange {
+    std::optional<double> low, high;
 };
 
 struct RandomCatalog {
@@ -49,6 +62,7 @@ struct Config {
     bool fd_corrected = defaults::fd_corrected, self_calibrate = defaults::self_calibrate;
     bool reduced_shear_response = true;
     bool reduced_shear_diagnostics = false; // Save bounded pair samples for failed responses.
+    std::string selfcal_weight = "row";
     int selfcal_fd_bins = defaults::selfcal_fd_bins, selfcal_pdf_bins = defaults::selfcal_pdf_bins;
     int selfcal_min_count = defaults::selfcal_min_count;
     double selfcal_search_scale = defaults::selfcal_search_scale;
@@ -56,12 +70,18 @@ struct Config {
     int fit_ensembles = defaults::fit_ensembles, fit_seed = defaults::fit_seed;
     int fit_profile_draws = defaults::fit_profile_draws;
     bool hartlap_correction = defaults::hartlap_correction;
+    FitRange fit_range;
+    std::string hartlap_count = "regions", random_covariance = "separate";
+    std::string boost_mode = "off", boost_response_file;
+    std::string concentration_prior = "off", halo_bias_prior = "off", halofit_version = "original";
+    bool cross_null_test = false;
+    std::string concentration_json, bias_json, boost_json;
     int reduced_shear_order = 2; // 0: historical shear model; 1/2: convergence expansion.
     double reduced_shear_max_kappa = 0.2; // Explicit centered-reference weak-domain prior.
     double reduced_shear_max_tail = 0.001; // Offset-prior probability bound for kappa > 0.5.
     std::string fit_python_path = defaults::fit_python_path;
     std::string fit_input_path, measurement_output, fit_archive;
-    std::string fd_points_output, group_info_output;
+    std::string fd_points_output, group_info_output, lens_bins_output, jackknife_regions_output;
     std::string fit_plot = defaults::fit_plot, plot_title = defaults::plot_title;
     std::string posterior_plot, fd_plot;
     bcg::LensColumns lens_columns = defaults::lens_columns;
@@ -95,7 +115,12 @@ struct MatchedGroupStats {
     std::int64_t count = 0;
     long double mean_halo_mass = 0, std_halo_mass = 0; // h^-1 M_sun.
 };
+struct RegionSize {
+    double redshift = 0, rms_deg = 0, max_deg = 0;
+};
+
 struct LensStack {
+    std::vector<RegionSize> region_sizes;
     std::vector<int> labels;
     std::vector<std::array<double, 3>> region_centers;
     LensSummary sample;
@@ -113,11 +138,16 @@ struct Result {
     std::array<std::vector<bcg::PdfStatus>, 2> pdf_status; // Full fit, then each sky deletion.
     bcg::ReducedShearResponse reduced_shear;
 };
+struct Coverage {
+    int regions = 0, active = 0, random_active = 0, shared = 0;
+    double kish = 0, random_kish = 0;
+};
 struct Covariance {
+    std::vector<double> cross_matrix;
+    std::array<std::vector<Coverage>, 2> coverage;
     std::vector<double> matrix; // Row-major in radial-bin order.
     std::vector<int> fit_bins;
     std::vector<std::vector<int>> failed_regions; // Zero-based tangential replica indices by radial bin.
-    int min_valid_regions = 0; // Minimum sky-region count after failed replicas, over fitted bins.
 };
 struct JackknifeContributions {
     std::vector<double> values;
@@ -130,6 +160,7 @@ struct FitInput {
         LensSummary sample;
         int radial_bins = 0;
     } metadata;
+    FitRange fit_range;
     std::vector<int> bins; // Zero-based indices in the full measurement.
     std::vector<double> radius, measured, covariance; // Covariance in fitted-bin order.
     int reduced_shear_order = 0;
@@ -144,7 +175,14 @@ struct FitInput {
     int jackknife_max_failed = defaults::jackknife_max_failed;
     std::string jackknife_failed_summary;
     bool hartlap_correction = defaults::hartlap_correction;
-    int hartlap_regions = 0;
+    double hartlap_regions = 0;
+    std::array<double,3> count_minima{};
+    std::array<int,3> limiting_bin{};
+    std::vector<double> audit, cross_matrix, boost_replicas, signal_replicas, nz;
+    std::vector<double> parent_counts, removed, pdf_status;
+    std::string calibration_weight, random_mode;
+    bool separate = false;
+    double pixel_scale = 0;
     double hartlap_factor = 1.0;
     std::optional<double> pair_min_neff;
 };
@@ -153,10 +191,16 @@ struct Measurement {
     std::vector<Result> bins;
     std::vector<Result> random_bins;
     std::int64_t random_lenses = 0;
+    // All eligible centers, including those with no accepted source, by common sky region.
+    std::vector<int> parent_real, parent_random;
+    std::vector<double> nz; // zmin, zmax, 10 real counts, 10 random counts
+    double pixel_scale = 0;
+    bool beta_weighted = false;
     bool random_jackknife = true;
     std::vector<int> groups_per_region;
     JackknifeWeight weight = JackknifeWeight::pair;
     bcg::ShearCalibration calibration;
+    std::optional<std::array<FdLineFit, 2>> fd_fits;
     std::int64_t sources_after_cuts = 0, calibration_sources = -1, photometry_selected = -1;
     int requested_regions = 0, fd_bins = 0;
     double fd_limit = 0;
@@ -165,6 +209,7 @@ struct Measurement {
 };
 struct FdPlot {
     std::string output;
+    std::array<FdLineFit, 2> fits;
     std::array<std::vector<double>, 2> points; // Mean FD, measured shear, and sigma for each valid bin.
     bcg::ShearCalibration calibration;
     double limit = 0;
@@ -179,28 +224,44 @@ Config load_config(const char *ini_path, MPI_Comm comm, const char *stage_overri
 void validate_cosmology(const CosmologyParameters &cosmology);
 std::vector<bcg::Lens> load_lenses(const Config &cfg, MPI_Comm comm);
 std::vector<bcg::Lens> load_random_lenses(const Config &cfg, MPI_Comm comm);
-LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses,
-                          const std::vector<std::unique_ptr<bcg::PairStore>> &bins,
-                          const Config &cfg, MPI_Comm comm);
 std::vector<double> radial_edges(const Config &cfg);
+
+// A fixed-size accumulator per bin, independent of the number of matched pairs.
+struct LensMoments {
+    enum Index { halo, log_halo, stellar, z, z2, cos2, sin2, size };
+    std::array<long double, size> sum{};
+    void add(const bcg::Lens &lens, long double mass, std::int64_t count);
+};
+struct LensBin {
+    std::int64_t count = 0;
+    LensMoments unique, pairs;
+};
 struct PairSpools {
     std::vector<std::unique_ptr<bcg::PairStore>> real, random;
+    std::vector<LensBin> lens_bins;
+    std::array<FdLineFit, 2> fd_fits{};
 };
+LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses, PairSpools &spools,
+                          const Config &cfg, MPI_Comm comm);
+void write_measurement_diagnostics(const Config &, const Measurement &, const LensStack &,
+                                   const std::vector<LensBin> &);
 PairSpools build_pair_spools(
     const std::vector<bcg::Lens> &lenses, const std::vector<bcg::Lens> &random_lenses,
     const std::vector<std::string> &files,
     const bcg::ShearLayout &layout, Config &cfg,
     const bcg::ScratchSpace &scratch, std::int64_t &sources_after_cuts, MPI_Comm comm);
+void record_parent_counts(Measurement &, const std::vector<bcg::Lens> &, const std::vector<bcg::Lens> &,
+                          const LensStack &, const Config &);
 LensStack make_random_stack(const std::vector<bcg::Lens> &random_lenses, const LensStack &real_stack);
 Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
                    const Config &cfg, MPI_Comm comm, const std::string &response_diagnostic_path = {});
 Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight,
-                                int max_failed, bool diagonal_only = false);
+                                int max_failed, const std::vector<Result> &random, bool matched, bool separate);
 JackknifeContributions jackknife_contributions(double full, const std::vector<double> &replicas,
     const Result &bin, JackknifeWeight weight, int max_failed);
 FitInput load_fit_input(const Config &cfg);
 PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
-                          JackknifeWeight weight, int max_failed);
+                          JackknifeWeight weight, int max_failed, bool separate, const FitRange &range);
 void validate_fit_input(const FitInput &input, bool diagonal_only = false);
 Measurement read_measurement(const bcg::fs::path &path);
 void write_measurement(const bcg::fs::path &path, const Measurement &measurement);

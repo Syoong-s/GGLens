@@ -28,7 +28,7 @@ bool select_shear_row(const ShearRow &row, const Cuts &cuts, Source &source, Bar
         if (area <= 0 || psf <= 0) return false;
         constexpr double pi = 3.14159265358979323846;
         const double snr = v[Field::half_light_flux] / std::sqrt(area);
-        const double rhalf = std::sqrt(area / pi) * 0.2628 * 2.0;
+        const double rhalf = std::sqrt(area / pi) * cuts.pixel_scale * 2.0;
         bar = {v[Field::mag_stellar_locus], (rhalf - psf) / psf, snr, 0};
         if (cuts.exposure_bar_enabled()) {
             const double exposure = v[Field::expo_num];

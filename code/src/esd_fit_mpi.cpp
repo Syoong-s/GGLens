@@ -19,11 +19,12 @@ void broadcast_input(FitInput &input, int rank, MPI_Comm comm) {
         input.measured.resize(count);
         input.covariance.resize(count * count);
     }
+    MPI_Bcast(&input.measurement_id, 1, MPI_UINT64_T, 0, comm);
     MPI_Bcast(input.bins.data(), count, MPI_INT, 0, comm);
     MPI_Bcast(input.radius.data(), count, MPI_DOUBLE, 0, comm);
     MPI_Bcast(input.measured.data(), count, MPI_DOUBLE, 0, comm);
     MPI_Bcast(input.covariance.data(), count * count, MPI_DOUBLE, 0, comm);
-    MPI_Bcast(&input.hartlap_regions, 1, MPI_INT, 0, comm);
+    MPI_Bcast(&input.hartlap_regions, 1, MPI_DOUBLE, 0, comm);
     MPI_Bcast(&input.hartlap_factor, 1, MPI_DOUBLE, 0, comm);
     MPI_Bcast(&input.reduced_shear_order, 1, MPI_INT, 0, comm);
     MPI_Bcast(&input.reduced_shear_max_kappa, 1, MPI_DOUBLE, 0, comm);
@@ -76,9 +77,13 @@ std::unique_ptr<FitBackend> fit_esd(FitInput input, const Config &cfg, MPI_Comm 
             throw std::runtime_error("Five-parameter ESD fit needs at least six usable jackknife bins");
         if (input.hartlap_correction) {
             const int n_bins = static_cast<int>(input.bins.size());
-            if (input.hartlap_regions <= n_bins + 2)
+            if (input.hartlap_regions <= n_bins + 2) {
+                const int index = cfg.hartlap_count == "regions" ? 0 : cfg.hartlap_count == "active" ? 1 : 2;
+                const int limiting = input.limiting_bin[index];
                 throw std::runtime_error("Hartlap correction needs more valid jackknife regions than fitted radial bins + 2. "
-                                         "Increase measurement.n-jack or reduce the number of radial bins.");
+                                         "Selected " + cfg.hartlap_count + " N=" + std::to_string(input.hartlap_regions)
+                                         + ", bins=" + std::to_string(n_bins) + ", limiting bin=" + std::to_string(limiting));
+            }
             input.hartlap_factor = static_cast<double>(input.hartlap_regions - n_bins - 2) /
                                    (input.hartlap_regions - 1);
         } else if (static_cast<std::size_t>(input.metadata.sample.regions) <= input.bins.size()) {

@@ -10,7 +10,8 @@ Stage parse_stage(const std::string &name) {
     if (name == "measure") return Stage::measure;
     if (name == "fit") return Stage::fit;
     if (name == "pull") return Stage::pull;
-    throw std::invalid_argument("stage must be all, measure, fit or pull");
+    if (name == "diagnose") return Stage::diagnose;
+    throw std::invalid_argument("stage must be all, measure, fit, diagnose or pull");
 }
 
 void validate_cosmology(const CosmologyParameters &c) {
@@ -174,7 +175,7 @@ std::optional<bcg::ExpressionCut> parse_expression_cut(const std::string &key, c
 // Method: Overlay typed INI keys on compiled defaults and report invalid keys at their line.
 // ==========================================
 void apply_ini(Config &c, const std::string &text) {
-    using Setting = std::variant<std::string *, double *, int *, bool *, Stage *, std::optional<JackknifeWeight> *, bcg::Center *,
+    using Setting = std::variant<std::string *, double *, std::optional<double> *, int *, bool *, Stage *, std::optional<JackknifeWeight> *, bcg::Center *,
                                  std::vector<int> *, bcg::CatalogDelimiter *, bcg::MassFormat *,
                                  std::optional<bcg::MassFormat> *, bcg::StellarMassUnit *, bcg::GroupEntry *>;
     auto &[group, galaxy, member] = c.lens_columns;
@@ -253,10 +254,12 @@ void apply_ini(Config &c, const std::string &text) {
         {"calibration.c1", &c.calibration.c1},
         {"calibration.c2", &c.calibration.c2},
         {"calibration.gf-lim", &c.cuts.gf_lim},
+        {"calibration.selfcal-weight", &c.selfcal_weight},
         {"calibration.selfcal-fd-bins", &c.selfcal_fd_bins},
         {"calibration.selfcal-pdf-bins", &c.selfcal_pdf_bins},
         {"calibration.selfcal-min-count", &c.selfcal_min_count},
         {"calibration.selfcal-search-scale", &c.selfcal_search_scale},
+        {"cut.pixel-scale", &c.cuts.pixel_scale},
         {"cut.max-dup", &c.cuts.max_dup},
         {"cut.star-bar-mltp", &c.cuts.star_bar_mltp},
         {"cut.expo-bar-mltp", &c.cuts.expo_bar_mltp},
@@ -268,6 +271,16 @@ void apply_ini(Config &c, const std::string &text) {
         {"fit.ensembles", &c.fit_ensembles},
         {"fit.seed", &c.fit_seed},
         {"fit.profile-draws", &c.fit_profile_draws},
+        {"fit.radius-min", &c.fit_range.low},
+        {"fit.radius-max", &c.fit_range.high},
+        {"fit.hartlap-count", &c.hartlap_count},
+        {"fit.random-covariance", &c.random_covariance},
+        {"fit.cross-null-test", &c.cross_null_test},
+        {"fit.boost-mode", &c.boost_mode},
+        {"fit.boost-response-file", &c.boost_response_file},
+        {"fit.concentration-prior", &c.concentration_prior},
+        {"fit.halo-bias-prior", &c.halo_bias_prior},
+        {"fit.halofit-version", &c.halofit_version},
         {"fit.hartlap-correction", &c.hartlap_correction},
         {"fit.reduced-shear-order", &c.reduced_shear_order},
         {"fit.reduced-shear-max-kappa", &c.reduced_shear_max_kappa},
@@ -330,6 +343,8 @@ void apply_ini(Config &c, const std::string &text) {
                 using T = std::remove_pointer_t<decltype(dest)>;
                 if constexpr (std::is_same_v<T, std::string>) {
                     *dest = value;
+                } else if constexpr (std::is_same_v<T, std::optional<double>>) {
+                    if (!value.empty()) *dest = parse_number<double>(value);
                 } else if constexpr (std::is_same_v<T, std::vector<int>>) {
                     *dest = parse_ccd_cut(value);
                 } else if constexpr (std::is_same_v<T, std::optional<JackknifeWeight>>) {
@@ -381,6 +396,8 @@ void apply_ini(Config &c, const std::string &text) {
 // Method: Check the settings used by catalog ingestion and measurement.
 // ==========================================
 void validate_measurement_config(Config &c) {
+    if (!(std::isfinite(c.cuts.pixel_scale) && c.cuts.pixel_scale > 0))
+        throw std::runtime_error("cut.pixel-scale must be finite and positive");
     const auto &random = c.random_catalog;
     if (random.enabled && (random.path.empty() || random.ra < 1 || random.dec < 1 || random.zp < 1 ||
             random.ra == random.dec || random.ra == random.zp || random.dec == random.zp))
@@ -405,6 +422,10 @@ void validate_measurement_config(Config &c) {
         throw std::runtime_error("measurement.jackknife-max-failed must be at most n-jack - 2");
     if (!(std::isfinite(c.pdf_search_scale) && c.pdf_search_scale > 0.0))
         throw std::runtime_error("measurement.pdf-search-scale must be finite and positive");
+    if (c.selfcal_weight != "row" && c.selfcal_weight != "beta-sum")
+        throw std::runtime_error("calibration.selfcal-weight must be row or beta-sum");
+    if (!c.self_calibrate && c.selfcal_weight == "beta-sum")
+        throw std::runtime_error("beta-sum requires self-calibrate=true");
     if (!(std::isfinite(c.selfcal_search_scale) && c.selfcal_search_scale > 0.0))
         throw std::runtime_error("calibration.selfcal-search-scale must be finite and positive");
     if (c.stage == Stage::all && (c.n_r_bins < 6 || c.n_jack < 7))
@@ -441,6 +462,22 @@ void validate_measurement_config(Config &c) {
 }
 
 void validate_fit_config(const Config &c) {
+    const auto &range = c.fit_range;
+    if (range.low.value_or(0) < 0 || (range.high && *range.high <= range.low.value_or(0)))
+        throw std::runtime_error("Require 0 <= fit.radius-min < fit.radius-max in comoving Mpc/h");
+    if (c.hartlap_count != "regions" && c.hartlap_count != "active" && c.hartlap_count != "kish")
+        throw std::runtime_error("fit.hartlap-count must be regions, active or kish");
+    if (c.random_covariance != "legacy" && c.random_covariance != "separate")
+        throw std::runtime_error("fit.random-covariance must be legacy or separate");
+    if (c.boost_mode != "off" && c.boost_mode != "diagnostic" && c.boost_mode != "apply")
+        throw std::runtime_error("fit.boost-mode must be off, diagnostic or apply");
+    if (c.stage == Stage::all && c.boost_mode != "off" && !c.random_catalog.enabled)
+        throw std::runtime_error("Boost requires random_catalog.enabled=true");
+    if (c.boost_mode == "apply" && c.boost_response_file.empty())
+        throw std::runtime_error("Boost apply requires fit.boost-response-file");
+    if (c.halofit_version != "original" && c.halofit_version != "takahashi" && c.halofit_version != "mead2020")
+        throw std::runtime_error("fit.halofit-version must be original, takahashi or mead2020");
+    if (c.stage == Stage::diagnose) return;
     if (c.reduced_shear_order < 0 || c.reduced_shear_order > 2 ||
         !(c.reduced_shear_max_kappa > 0 && c.reduced_shear_max_kappa <= 0.3) ||
         !(c.reduced_shear_max_tail > 0 && c.reduced_shear_max_tail <= 0.01))
@@ -483,6 +520,8 @@ void resolve_outputs(Config &c, int rank) {
     const bool renders = c.stage == Stage::all || c.stage == Stage::pull;
     if (measures) {
         c.group_info_output = (measurement_dir / "group_info.dat").string();
+        c.lens_bins_output = (measurement_dir / (stem + "_lens_bins.dat")).string();
+        c.jackknife_regions_output = (measurement_dir / (stem + "_jackknife_regions.dat")).string();
         if (c.self_calibrate) c.fd_points_output = (measurement_dir / (stem + "_fd_points.dat")).string();
         if (!c.cache.empty() && c.center != bcg::Center::bcg) {
             const path cache(c.cache);
@@ -521,6 +560,8 @@ void resolve_outputs(Config &c, int rank) {
             require_distinct(c.cache);
             require_distinct(c.fd_points_output);
             require_distinct(c.group_info_output);
+            require_distinct(c.lens_bins_output);
+            require_distinct(c.jackknife_regions_output);
         }
     }
 }
@@ -558,8 +599,31 @@ Config load_config(const char *ini_path, MPI_Comm comm, const char *stage_overri
     if (cfg.jackknife_max_failed < 0)
         throw std::runtime_error("measurement.jackknife-max-failed must be nonnegative");
     if (cfg.stage == Stage::measure || cfg.stage == Stage::all) validate_measurement_config(cfg);
-    if (cfg.stage == Stage::fit || cfg.stage == Stage::all) validate_fit_config(cfg);
+    if (cfg.stage == Stage::fit || cfg.stage == Stage::all || cfg.stage == Stage::diagnose) validate_fit_config(cfg);
     resolve_outputs(cfg, rank);
+    // Read each external calibration once. All ranks must evaluate the same posterior.
+    if (cfg.stage == Stage::fit || cfg.stage == Stage::all || cfg.stage == Stage::diagnose) {
+        auto share = [rank,comm](const std::string &file, std::string &data) {
+            if (!rank) {
+                std::ifstream in(file);
+                if (!in) throw std::runtime_error("Cannot open calibration table: " + file);
+                std::ostringstream stream;
+                stream << in.rdbuf();
+                data = stream.str();
+                if (in.bad() || data.empty() || data.find(char(0)) != std::string::npos || data.size() > 8*1024*1024)
+                    throw std::runtime_error("Invalid or oversized calibration table: " + file);
+            }
+            int n = static_cast<int>(data.size());
+            MPI_Bcast(&n,1,MPI_INT,0,comm);
+            data.resize(n);
+            MPI_Bcast(data.data(),n,MPI_CHAR,0,comm);
+        };
+        if (cfg.stage != Stage::diagnose) {
+            if (cfg.concentration_prior != "off") share(cfg.concentration_prior, cfg.concentration_json);
+            if (cfg.halo_bias_prior != "off") share(cfg.halo_bias_prior, cfg.bias_json);
+        }
+        if (cfg.boost_mode == "apply") share(cfg.boost_response_file, cfg.boost_json);
+    }
     return cfg;
 }
 } // namespace bcg_esd

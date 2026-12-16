@@ -32,11 +32,11 @@ The source quantities defined by the selector are
 
 $$
 \mathrm{SNR}=\frac{\mathrm{half\_light\_flux}}{\sqrt{A}},\qquad
-d_{1/2}=2(0.2628)\sqrt{A/\pi},\qquad
+d_{1/2}=2s_{\rm pix}\sqrt{A/\pi},\qquad
 s_{\rm rel}=\frac{d_{1/2}-\mathrm{PSF\ FWHM}}{\mathrm{PSF\ FWHM}},
 $$
 
-where $A$ is `half_light_area`. The relative size, magnitude from `ext-mag-stellar-locus`, and SNR enter the star-bar stage. The exposure variant also uses an `ext-expo-num` near-integer exposure ID between 1 and 10,000,000.
+where $A$ is `half_light_area` and $s_{\rm pix}$ is `[cut] pixel-scale` in arcsec/pixel (default 0.2628). The PSF FWHM must be in arcseconds on the same scale. The relative size, magnitude from `ext-mag-stellar-locus`, and SNR enter the star-bar stage. The exposure variant also uses an `ext-expo-num` near-integer exposure ID between 1 and 10,000,000.
 
 An enabled exposure star-bar cut needs the exposure ID header name in `ext-expo-num`. [Header mapping](../code/src/bcg_shear_catalog.cpp) · [Cut logic](../code/src/bcg_shear_cuts.cpp)
 
@@ -73,3 +73,7 @@ G_{2,\rm final} &= \frac{G_{2,\rm raw}-c_2B_2}{1+m_2}-gf_2B_2+gf_1h_2.
 $$
 
 The reported ESD errors condition on these fixed coefficients. The ESD header gives the effective coefficients and, when enabled, the calibration range and union size. [Restoration and correction](../code/include/bcg_calibration.hpp) · [FD line fit](../code/src/selfcalibration.cpp) · [FD sign solver](../code/src/selfcal_pdf.cpp)
+
+### Optional beta weighting
+
+For `selfcal-weight = beta-sum` assign each raw source row $w_s=\sum_{l\ {\rm accepted}}\Sigma_{\rm crit}^{-1}(l,s)$, using real lenses only. For the seed interval use $w_sG_s,w_sD_s$ in the sums above. Use the weighted FD mean and keep the magnitude edges on unweighted raw moments. In each residual cell, form $(\sum_s w_s\,{\rm sign}(G_s-gD_s))^2/(2\sum_s w_s^2)$. The weight stays outside the residual. The FD line uses the resulting point errors and the ordinary inverse-variance fit. Repeated measurements of a galaxy may remain correlated. The weighted FD spool uses 40 bytes per row per component, versus 16 for equal rows.

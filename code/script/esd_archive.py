@@ -188,7 +188,7 @@ def read_chain(path):
         metadata = {"reduced_shear": {"order": 0}}
         if version >= 4:
             size, = struct.unpack("<I", read_exact(stream, 4))
-            if size > 1024*1024:
+            if size > 16*1024*1024:
                 raise ValueError("Invalid fit metadata length")
             metadata = json.loads(read_exact(stream, size).decode("utf-8"))
             if (not isinstance(metadata, dict) or not isinstance(metadata.get("reduced_shear"), dict)
@@ -266,6 +266,8 @@ def write_chain(path, chain):
         chain.diagnostics.tofile(stream)
         chain.states.tofile(stream)
         metadata = metadata_bytes(chain)
+        if len(metadata) > 16*1024*1024:
+            raise ValueError("Fit metadata exceeds 16 MiB")
         stream.write(struct.pack("<I", len(metadata)))
         stream.write(metadata)
 
@@ -305,7 +307,7 @@ def save_fit(archive, samples, diagnostics, curves, context):
     source_id, burn, seed = (context[key] for key in ("measurement_id", "burn_in", "seed"))
     source = os.path.relpath(context["measurement_path"], archive.parent)
     metadata = {"reduced_shear": context.get("reduced_shear", {"order": 0})}
-    for key in ("hartlap", "jackknife_max_failed"):
+    for key in ("hartlap", "jackknife_max_failed", "separate", "systematics", "fit_statistics", "radius_selection"):
         if key in context:
             metadata[key] = context[key]
     chain = ChainArchive(b"", source_id, source, context["title"], shape, burn, seed, mask,

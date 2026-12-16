@@ -71,28 +71,97 @@ void require_reduced_shear_responses(const Measurement &measurement, const std::
 
 // ==========================================
 // Function: from_measurement
-// Method: Subtract matched or fixed random estimates before forming the covariance.
+// Method: Estimate each component on the original catalogs before subtracting full signals.
 // ==========================================
 FitInput from_measurement(Measurement &measurement, const path &source, JackknifeWeight weight,
-                          int max_failed, bool diagonal_only) {
+                          int max_failed, bool separate, const FitRange &range) {
     measurement.weight = weight;
     auto &bins = measurement.bins;
-    for (std::size_t i = 0; i < measurement.random_bins.size(); ++i) {
-        const auto &random = measurement.random_bins[i];
-        auto &real = bins[i];
-        real.measured -= random.measured;
-        real.cross -= random.cross;
-        for (std::size_t r = 0; r < real.tangential_replicas.size(); ++r) {
-            real.tangential_replicas[r] -= measurement.random_jackknife ? random.tangential_replicas[r] : random.measured;
-            real.cross_replicas[r] -= measurement.random_jackknife ? random.cross_replicas[r] : random.cross;
+    const bool has_random = !measurement.random_bins.empty();
+    const bool matched = has_random && measurement.random_jackknife;
+    const auto k = measurement.metadata.sample.regions;
+    FitInput input;
+    input.separate = separate && matched && weight == JackknifeWeight::pair;
+    auto covariance = jackknife_covariance(bins, k, weight, max_failed, measurement.random_bins,
+                                           matched, input.separate);
+    input.metadata = measurement.metadata;
+    // Compare full bin edges, allowing for roundoff in log-spaced edge generation.
+    input.fit_range = range;
+    const auto inside = [&](const Result &bin) {
+        constexpr double eps = 32*std::numeric_limits<double>::epsilon();
+        return (!range.low || bin.low >= *range.low*(1-eps)) &&
+               (!range.high || bin.high <= *range.high*(1+eps));
+    };
+    for (int i : covariance.fit_bins)
+        if (inside(bins[i])) input.bins.push_back(i);
+    if (range.low || range.high) {
+        if (std::none_of(bins.begin(), bins.end(), inside))
+            throw std::runtime_error("No complete measurement bin inside the requested fit radius range");
+        std::cout << "Fit radius selection: " << input.bins.size() << " usable full bins";
+        if (!input.bins.empty())
+            std::cout << " spanning [" << bins[input.bins.front()].low << ", "
+                      << bins[input.bins.back()].high << "] comoving Mpc/h";
+        std::cout << std::endl;
+    }
+    input.cross_matrix = std::move(covariance.cross_matrix);
+    input.pixel_scale = measurement.pixel_scale;
+    input.nz = measurement.nz;
+    input.random_mode = matched ? "matched" : has_random ? "fixed" : "none";
+    input.calibration_weight = measurement.calibration_sources < 0 ? "manual" :
+                               measurement.beta_weighted ? "beta-sum" : "row";
+    for (const auto *counts : {&measurement.parent_real, &measurement.parent_random})
+        input.parent_counts.insert(input.parent_counts.end(), counts->begin(), counts->end());
+    input.count_minima.fill(k);
+    const auto nl = std::accumulate(measurement.parent_real.begin(), measurement.parent_real.end(), 0LL);
+    const auto nq = measurement.random_lenses;
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto ratio = [nan](double l, double q, double a, double b) {
+        return q>0 && a>0 && b>0 ? (l/a)/(q/b) : nan;
+    };
+    for (std::size_t i = 0; i < bins.size(); ++i) {
+        auto &l = bins[i];
+        const auto *q = has_random ? &measurement.random_bins[i] : nullptr;
+        // Preserve both catalogs' raw deletion counts and failure codes for auditing.
+        const auto save = [&](const Result &bin) {
+            input.removed.insert(input.removed.end(), bin.removed_pairs.begin(), bin.removed_pairs.end());
+            for (const auto &component : bin.pdf_status)
+                for (auto status : component) input.pdf_status.push_back(static_cast<int>(status));
+        };
+        save(l);
+        if (q) {
+            save(*q);
+            l.measured -= q->measured;
+            l.cross -= q->cross;
+            if (matched && nl) {
+                for (int r=0; r<k; ++r) {
+                    input.boost_replicas.push_back(ratio(l.count-l.removed_pairs[r],
+                        q->count-q->removed_pairs[r], nl-measurement.parent_real[r], nq-measurement.parent_random[r]));
+                    input.signal_replicas.push_back(l.tangential_replicas[r]-q->tangential_replicas[r]);
+                }
+            }
+        }
+        const bool used = std::binary_search(input.bins.begin(), input.bins.end(), static_cast<int>(i));
+        // Column order is shared with esd_systematics.AUDIT_FIELDS.
+        auto &a = input.audit;
+        a.insert(a.end(), {l.low, l.high, l.effective, static_cast<double>(l.count),
+            q ? static_cast<double>(q->count) : nan, l.measured, l.sigma, l.cross, l.cross_sigma,
+            q ? ratio(l.count,q->count,nl,nq) : nan, used ? 1.0 : 0.0});
+        for (int c=0; c<2; ++c) {
+            const auto &v = covariance.coverage[c][i];
+            const double active = input.separate ? std::min(v.active,v.random_active) : v.active;
+            const double kish = input.separate ? std::min(v.kish,v.random_kish) : v.kish;
+            a.insert(a.end(), {double(v.regions),active,kish,double(v.active),v.kish,
+                               double(v.random_active),v.random_kish,double(v.shared)});
+            if (!c && used) {
+                const std::array<double,3> counts{double(v.regions),active,kish};
+                for (int j=0; j<3; ++j) {
+                    if (input.limiting_bin[j] && counts[j] >= input.count_minima[j]) continue;
+                    input.count_minima[j] = counts[j];
+                    input.limiting_bin[j] = static_cast<int>(i)+1;
+                }
+            }
         }
     }
-    const auto covariance = jackknife_covariance(bins, measurement.metadata.sample.regions, weight,
-                                                  max_failed, diagonal_only);
-    FitInput input;
-    input.metadata = measurement.metadata;
-    input.bins = covariance.fit_bins;
-    input.hartlap_regions = covariance.min_valid_regions;
     std::ostringstream failed;
     for (const int i : input.bins) {
         input.radius.push_back(bins[i].effective);
@@ -113,39 +182,6 @@ FitInput from_measurement(Measurement &measurement, const path &source, Jackknif
     input.measurement_id = measurement.id;
     input.measurement_path = source.string();
     return input;
-}
-
-// ==========================================
-// Function: report_pair_neff
-// Method: Compute the Kish effective count from each fitted bin's valid pair weights.
-// ==========================================
-double report_pair_neff(const FitInput &input, const std::vector<Result> &bins) {
-    std::vector<double> effective_regions;
-    for (const int i : input.bins) {
-        const auto &bin = bins[i];
-        double total = 0, squares = 0;
-        for (std::size_t r = 0; r < bin.removed_pairs.size(); ++r) {
-            if (!std::isfinite(bin.tangential_replicas[r])) continue;
-            const double pairs = bin.removed_pairs[r];
-            total += pairs;
-            squares += pairs * pairs;
-        }
-        effective_regions.push_back(total * total / squares);
-    }
-    std::sort(effective_regions.begin(), effective_regions.end());
-    const double minimum = effective_regions.front();
-    const auto n = effective_regions.size();
-    const double median = (effective_regions[(n-1)/2] + effective_regions[n/2]) / 2.0;
-    const double required = n + 2.0;
-    std::cout << "Pair-weighted Jackknife Kish N_eff (min/median)=" << minimum << '/' << median
-              << ", reference Hartlap factor=";
-    if (minimum > required) std::cout << (minimum - required) / (minimum - 1.0);
-    else std::cout << "unavailable (min N_eff <= fitted bins + 2)";
-    std::cout << std::endl;
-    if (minimum < 0.7 * input.hartlap_regions)
-        std::cout << "Warning: min Kish N_eff is below 70% of valid Jackknife regions. "
-                     "Consider increasing measurement.n-jack." << std::endl;
-    return minimum;
 }
 
 void protect_measurement_file(const path &source, const Config &cfg) {
@@ -224,6 +260,17 @@ FdPlot load_fd_plot(const path &snapshot, const Measurement &measurement, const 
             if (std::abs(fit.m - m[i]) > 1e-10 * std::max(1.0, std::abs(m[i])) ||
                 std::abs(fit.c - c[i]) > 1e-10 * std::max(result.limit, std::abs(c[i])))
                 throw std::runtime_error("FD points do not reproduce the saved calibration");
+            if (measurement.fd_fits) {
+                const auto &saved = (*measurement.fd_fits)[i];
+                const auto agrees = [](double a, double b) {
+                    return std::abs(a-b) <= 1e-10*std::max(std::abs(a), std::abs(b)) + 1e-18;
+                };
+                if (fit.count != saved.count || !agrees(fit.sigma_m, saved.sigma_m) ||
+                    !agrees(fit.sigma_c, saved.sigma_c) || !agrees(fit.covariance, saved.covariance) ||
+                    !agrees(fit.chi2, saved.chi2))
+                    throw std::runtime_error("FD points do not reproduce the saved fit statistics");
+            }
+            result.fits[i] = fit;
             for (const auto &p : points[i])
                 if (p.status == 0) result.points[i].insert(result.points[i].end(), {p.field, p.value, p.sigma});
         }
@@ -248,7 +295,7 @@ FdPlot load_fd_plot(const path &snapshot, const Measurement &measurement, const 
 // Method: Read saved measurements and build the covariance and response diagnostics for fitting.
 // ==========================================
 FitInput load_fit_input(const Config &cfg) {
-    const auto &requested = cfg.stage == Stage::fit && !cfg.fit_input_path.empty()
+    const auto &requested = (cfg.stage == Stage::fit || cfg.stage == Stage::diagnose) && !cfg.fit_input_path.empty()
         ? cfg.fit_input_path : cfg.measurement_output;
     const auto source = bcg::fs::weakly_canonical(bcg::fs::absolute(requested));
     std::cout << "Reading ESD fit input: " << source.string() << std::endl;
@@ -256,12 +303,24 @@ FitInput load_fit_input(const Config &cfg) {
     const auto weight = cfg.jackknife_weight.value_or(measurement.weight);
     std::cout << "Jackknife covariance weighting: " << weight_name(weight)
               << ", max failed replicas per bin=" << cfg.jackknife_max_failed << std::endl;
-    auto input = from_measurement(measurement, source, weight, cfg.jackknife_max_failed, false);
+    if (cfg.boost_mode != "off" && (measurement.random_bins.empty() || measurement.nz.empty()))
+        throw std::runtime_error("Boost requires a new random_catalog.enabled=true measurement with parent counts");
+    if (cfg.boost_mode == "apply" && !measurement.random_jackknife)
+        throw std::runtime_error("Boost apply requires matched random jackknife replicas");
+    auto input = from_measurement(measurement, source, weight, cfg.jackknife_max_failed,
+                                  cfg.random_covariance == "separate", cfg.fit_range);
     if (!input.jackknife_failed_summary.empty())
         std::cout << "Tolerated Jackknife failures: " << input.jackknife_failed_summary << std::endl;
     input.hartlap_correction = cfg.hartlap_correction;
-    if (input.hartlap_correction && weight == JackknifeWeight::pair && !input.bins.empty())
-        input.pair_min_neff = report_pair_neff(input, measurement.bins);
+    const auto &counts = input.count_minima;
+    input.hartlap_regions = counts[cfg.hartlap_count=="regions" ? 0 : cfg.hartlap_count=="active" ? 1 : 2];
+    input.pair_min_neff = counts[2];
+    std::cout << "Jackknife minima regions/active/kish=" << counts[0] << '/' << counts[1] << '/' << counts[2]
+              << ", selected " << cfg.hartlap_count << std::endl;
+    if (weight == JackknifeWeight::pair && counts[2] < 0.7*counts[0])
+        std::cout << "Warning: min Kish N_eff is below 70% of valid Jackknife regions. "
+                     "Check pair concentration and empty regions before interpreting the precision." << std::endl;
+    if (cfg.stage == Stage::diagnose) return input;
     input.reduced_shear_order = cfg.reduced_shear_order;
     input.reduced_shear_max_kappa = cfg.reduced_shear_max_kappa;
     input.reduced_shear_max_tail = cfg.reduced_shear_max_tail;
@@ -296,10 +355,10 @@ FitInput load_fit_input(const Config &cfg) {
 
 // ==========================================
 // Function: load_pull_input
-// Method: Restore the fit's selection and diagonal errors for export.
+// Method: Restore the fit's selection and covariance for export.
 // ==========================================
 PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
-                          JackknifeWeight weight, int max_failed) {
+                          JackknifeWeight weight, int max_failed, bool separate, const FitRange &range) {
     const auto &requested = cfg.stage == Stage::pull && !cfg.fit_input_path.empty()
         ? cfg.fit_input_path : saved_measurement;
     const auto source = bcg::fs::weakly_canonical(bcg::fs::absolute(requested));
@@ -308,8 +367,8 @@ PullInput load_pull_input(const Config &cfg, const std::string &saved_measuremen
     auto measurement = read_measurement(source);
     if (measurement.id != measurement_id)
         throw std::runtime_error("Fit was made from a different measurement snapshot");
-    auto fit = from_measurement(measurement, source, weight, max_failed, true);
-    validate_fit_input(fit, true);
+    auto fit = from_measurement(measurement, source, weight, max_failed, separate, range);
+    validate_fit_input(fit);
     if (cfg.stage == Stage::pull) print_measurement_summary(measurement);
     return {std::move(fit), format_esd_table(measurement, source.filename().string()),
             load_fd_plot(source, measurement, cfg)};

@@ -8,7 +8,7 @@ The release archive includes an annotated template with every supported INI key.
 
 | Key under `[run]` | What to set |
 | --- | --- |
-| `stage` | `all` runs `measure`, `fit`, and `pull` in order and is the default. `measure` creates the binary measurement snapshot. `fit` reads it and writes the full chain and profile draws. `pull` reads both stages and exports the figures and table. Use `--stage` to override the INI for one launch. |
+| `stage` | `all` runs `measure`, `fit`, and `pull` in order and is the default. `measure` creates the binary measurement snapshot. `diagnose` computes covariance and cross-shear tests directly from this snapshot without CAMB or MCMC. `fit` reads it and writes the full chain and profile draws. `pull` reads both stages and exports the figures and table. Use `--stage` to override the INI for one launch. |
 | `group-entry` | `list` (compiled default) loads Group, Galaxy and Member files. `file` loads one precomputed group table. |
 | `group-list`, `group-file` | Both paths may be set. Only the selected path is read. The default list is `group_catalogs.list`. File mode requires an explicit `group-file`. [Input formats](INPUTS.md) |
 | `shear-list` | Path to the shear list (default `shear_catalogs.list`) for both lens input modes. |
@@ -55,7 +55,7 @@ Set `enabled = true` in `[random_catalog]` during measurement to subtract the fu
 | `dec` | `2` | One-based declination column in degrees. |
 | `zp` | `3` | One-based lens redshift column. Rows are selected in `[z-min, z-max)`. |
 
-With `jackknife = true`, each replica uses `L(-i) - R(-i)`. With `jackknife = false`, it uses `L(-i) - R(full)`. The fixed offset cancels from the covariance, leaving the real-lens covariance. This saves the random deletion fits and omits the random variance and lens–random cross-covariance. Error bars can change, especially at large radii. Pair weights, the lens summary and the reduced-shear response always come from real lenses.
+With `jackknife = true`, both catalogs delete region i. Under pair weighting the default covariance subtracts their independently weighted contributions for each region. With `jackknife = false`, it uses `L(-i) - R(full)`. The fixed offset cancels from the covariance, leaving the real-lens covariance. This saves the random deletion fits and omits the random variance and lens–random cross-covariance. Error bars can change, especially at large radii. The lens summary and the reduced-shear response come from real lenses.
 
 The measurement snapshot records the choice. Rerun `measure` or `all` to switch modes. Separate `fit` and `pull` runs use the saved mode and do not need the random catalog.
 
@@ -145,6 +145,7 @@ Expressions support parentheses, scientific notation, arithmetic `+ - * / % ^`, 
 | --- | --- | --- |
 | `max-dup` | `-9999.0` | A positive integer caps the size of adjacent same-position groups. Disabled mode reads rows directly. |
 | `ccd-cut` | `[]` | Exclude the listed nonnegative CCD IDs. Set `ext-ccd-num` to the CCD ID header name. |
+| `pixel-scale` | `0.2628` | Positive arcsec per pixel, used only for stellar-locus cuts. Verify the image scale and PSF FWHM units together. |
 | `star-bar-mltp`, `expo-bar-mltp` | `-9999.0` | Set global or per-exposure stellar rejection thresholds. Per-exposure selection takes precedence when both are enabled. |
 
 A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`, or `-9999.0` list element is skipped in `ccd-cut`.
@@ -154,6 +155,7 @@ A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`,
 | Key under `[calibration]` | Default | What to set |
 | --- | --- | --- |
 | `fd-corrected` | `false` | Set to `true` if field distortion was already removed from input `g1` and `g2`. |
+| `selfcal-weight` | `row` | With self-calibration enabled choose equal source rows or `beta-sum` for the sum of inverse critical densities over accepted real pairs per row. Remeasure to change it. |
 | `self-calibrate` | `true` | Estimate calibration values from this run. Set to `false` to use manual values. |
 | `m1`, `m2`, `c1`, `c2` | `0` | Supply manual values when automatic calibration is off. Use `m1` and `m2` greater than `-1`. |
 | `gf-lim` | `-9999.0` (off) | Set the maximum absolute field distortion for each component. A positive value also sets the automatic calibration range from `-gf-lim` to `+gf-lim`. With the catalog cut disabled, automatic calibration uses a grid half-width of `0.0015`. The example INI explicitly sets the cut to `0.0015`. |
@@ -165,7 +167,16 @@ A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`,
 
 | Key under `[fit]` | Default | What to set |
 | --- | --- | --- |
-| `input` | unset | In `stage = fit`, set a path to a `*_measurement.bin` from another run. The default is the snapshot derived from `[run] output` and `output-dir`. A later `pull` follows the fit's saved reference. Set this key in `pull` to locate the same snapshot after moving it. |
+| `radius-min`, `radius-max` | unset | Optional lower and upper fit limits in comoving Mpc/h. Leave either side blank for no limit. Require a nonnegative lower limit and a larger positive upper limit. A usable bin must lie entirely inside the interval, including its edges. |
+| `hartlap-correction` | `true` | Scale the measurement precision by a single factor. |
+| `hartlap-count` | `regions` | Use the smallest valid region count, populated count (`active`) or effective count (`kish`) among fitted bins. |
+| `random-covariance` | `separate` | Use per-catalog pair fractions with matched deletions. Use `legacy` for historical real-only fractions. |
+| `cross-null-test` | `false` | Export full covariance and nominal cross PTE during pull. Enabled in the example. |
+| `boost-mode` | `off` | Choose `diagnostic` for a normalized pair-count ratio or `apply` for an independently calibrated model response. Both need a v6 or v7 random measurement. |
+| `boost-response-file` | unset | Response JSON required by `apply`. |
+| `concentration-prior`, `halo-bias-prior` | `off` | Set either or both to a conditional prior JSON path. |
+| `halofit-version` | `original` | CAMB nonlinear model. Other choices are `takahashi` and `mead2020`. |
+| `input` | unset | In `stage = fit` or `diagnose`, set a path to a `*_measurement.bin` from another run. The default is the snapshot derived from `[run] output` and `output-dir`. A later `pull` follows the fit's saved reference. Set this key in `pull` to locate the same snapshot after moving it. |
 | `walkers` | `72` | Even number, at least `10`. |
 | `steps`, `burn-in` | `50000`, `10000` | Steps per walker and initial steps to discard. Use fewer discard steps than total steps. |
 | `ensembles`, `seed` | `40`, `12771` | Number of independent fit runs and the nonnegative seed. |
@@ -182,3 +193,5 @@ The response preflight lists **all** unavailable fitted bins with their radius, 
 The correction uses fixed observed ESD and covariance and precomputed mixed density moments. Its validity limits are additional domain priors. Review the saved diagnostics if the posterior approaches either boundary, conditional response noise is appreciable, or signed PDF-SYM responses are strongly amplified. See [reduced-shear method and limitations](../dev/REDUCED_SHEAR.md).
 
 In `[plots]`, set `title` to override the center-based ESD figure title, or set `esd-plot` to choose a different `.png` path for `pull`. With `output-dir` set, a relative `esd-plot` starts from that directory. The default figure names follow the ESD table name. [Result files](RESULTS.md)
+
+See [systematics controls and JSON formats](SYSTEMATICS.md) for usage, units, and interpretation.

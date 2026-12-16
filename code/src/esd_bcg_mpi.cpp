@@ -86,7 +86,8 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     MPI_Comm_rank(comm, &rank); MPI_Comm_size(comm, &size);
     if (!rank) {
         std::cout << "Lens center: " << bcg::center_name(cfg.center) << std::endl;
-        if (cfg.self_calibrate) std::cout << "Self-calibration enabled: Cartesian all-R union; manual m/c will be overridden" << std::endl;
+        if (cfg.self_calibrate) std::cout << "Self-calibration enabled: Cartesian all-R union, weight="
+                                         << cfg.selfcal_weight << ", manual m/c will be overridden" << std::endl;
         else std::cout << "Shear calibration: " << cfg.calibration.description() << std::endl;
     }
     std::vector<std::string> files;
@@ -105,10 +106,14 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     bcg_esd::Measurement measurement;
     auto spools = bcg_esd::build_pair_spools(lenses, random_lenses, files, layout, cfg, scratch,
                                             measurement.sources_after_cuts, comm);
-    auto stack = bcg_esd::make_lens_stack(lenses, spools.real, cfg, comm);
+    auto stack = bcg_esd::make_lens_stack(lenses, spools, cfg, comm);
     auto random_cfg = cfg;
     random_cfg.reduced_shear_response = false;
     measurement.random_lenses = random_lenses.size();
+    measurement.beta_weighted = cfg.self_calibrate && cfg.selfcal_weight == "beta-sum";
+    if (cfg.cuts.bar_enabled()) measurement.pixel_scale = cfg.cuts.pixel_scale;
+    if (!rank && !random_lenses.empty())
+        bcg_esd::record_parent_counts(measurement, lenses, random_lenses, stack, cfg);
     measurement.random_jackknife = cfg.random_catalog.jackknife;
     // An empty stack requests only the full PDF-SYM fit, without region labels.
     bcg_esd::LensStack random_stack;
@@ -161,12 +166,14 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
         measurement.calibration_sources = cfg.self_calibration_sources;
         measurement.fd_bins = cfg.selfcal_fd_bins;
         measurement.fd_limit = cfg.fd_limit();
+        measurement.fd_fits = spools.fd_fits;
     }
     if (response_diagnostic_directory.empty())
         bcg_esd::write_measurement(cfg.measurement_output, measurement);
     else
         finish_response_diagnostics(response_diagnostic_directory,cfg,measurement);
     write_group_info(cfg.group_info_output, stack.matched_groups);
+    bcg_esd::write_measurement_diagnostics(cfg, measurement, stack, spools.lens_bins);
     std::cout << "Saved ESD measurement: " << cfg.measurement_output << std::endl;
     std::cout << "Saved matched-group statistics: " << cfg.group_info_output << std::endl;
 }
@@ -175,6 +182,10 @@ void run(bcg_esd::Config &cfg, MPI_Comm comm) {
     using bcg_esd::Stage;
     int rank = 0;
     MPI_Comm_rank(comm, &rank);
+    if (cfg.stage == Stage::diagnose) {
+        if (!rank) bcg_esd::FitBackend(cfg).diagnose(cfg, bcg_esd::load_fit_input(cfg));
+        return;
+    }
     if (cfg.stage == Stage::pull) {
         if (!rank) bcg_esd::FitBackend(cfg).pull(cfg);
         return;
@@ -196,7 +207,7 @@ int main(int argc, char **argv) {
     MPI_Init(&argc, &argv);
     int rank = 0; MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     try {
-        const std::string usage = std::string("Usage: ") + argv[0] + " [--stage all|measure|fit|pull] [ini-path]";
+        const std::string usage = std::string("Usage: ") + argv[0] + " [--stage all|measure|fit|diagnose|pull] [ini-path]";
         const char *ini_path = nullptr;
         const char *stage = nullptr;
         for (int i = 1; i < argc; ++i) {

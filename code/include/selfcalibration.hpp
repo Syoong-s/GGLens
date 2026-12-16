@@ -15,15 +15,6 @@ struct FdCalibrationPoint {
 };
 
 // ==========================================
-// Structure: FdLineFit
-// Method: Describe the absolute-sigma weighted g=(1+m)*gf+c line.
-// ==========================================
-struct FdLineFit {
-    double m = 0, c = 0, sigma_m = 0, sigma_c = 0, covariance = 0, chi2 = 0;
-    int count = 0;
-};
-
-// ==========================================
 // Structure: FdPdfFit
 // Method: Fit around sum(G)/sum(D) with a data-derived interval, or return an invalid point.
 // ==========================================
@@ -33,7 +24,7 @@ struct FdPdfFit {
 };
 FdPdfFit selfcal_fd_pdf(const bcg::PairStore &store, int magnitude_bins, int min_count,
                        double search_scale, const bcg::ScratchSpace &scratch,
-                       std::size_t sort_bytes, MPI_Comm comm);
+                       std::size_t sort_bytes, MPI_Comm comm, bool weighted = false);
 FdLineFit fit_selfcal_line(const std::vector<FdCalibrationPoint> &points);
 
 // ==========================================
@@ -45,12 +36,12 @@ class SelfCalibration {
     const bcg::ScratchSpace &scratch_;
     std::vector<double> edges_;
     std::array<std::vector<std::unique_ptr<bcg::PairStore>>, 2> cells_;
-    std::array<std::vector<double>, 2> field_sum_;
+    std::array<std::vector<double>, 2> field_sum_, weight_sum_;
     std::int64_t local_selected_ = 0, total_selected_ = 0;
 public:
     SelfCalibration(const Config &cfg, const bcg::ScratchSpace &scratch);
-    void append(const bcg::Source &source);
-    bcg::ShearCalibration finish(MPI_Comm comm);
+    void append(const bcg::Source &source, double weight = 1.0);
+    bcg::ShearCalibration finish(MPI_Comm comm, std::array<FdLineFit, 2> &fits);
     // ==========================================
     // Function: selected_sources
     // Method: Expose the globally reduced unique all-R row count for ESD provenance.

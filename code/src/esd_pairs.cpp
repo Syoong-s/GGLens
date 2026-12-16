@@ -98,6 +98,7 @@ PairSpools build_pair_spools(
         if (sources) sources->close();
         bars.close();
         if (!rank) std::cout << "Fitting stellar bar before pairing" << std::endl;
+        if (!rank) std::cout << "Stellar pixel scale (arcsec/pixel): " << cfg.cuts.pixel_scale << std::endl;
         fitted = bcg::fit_star_bar(bcg::BarRows(bar_file), cfg.cuts, comm, budget);
     }
     const auto n_lenses = lenses.size() + random_lenses.size();
@@ -126,6 +127,7 @@ PairSpools build_pair_spools(
                                                            io_bytes, cfg.self_calibrate, cosmo);
     const auto bin_write_bytes = std::min(io_bytes / 4, budget / 8 / n_spools);
     PairSpools spools;
+    spools.lens_bins.resize(cfg.n_r_bins);
     for (int i = 0; i < cfg.n_r_bins; ++i) {
         spools.real.emplace_back(new bcg::PairStore(scratch.path("pairs_" + std::to_string(i) + ".bin"),
             io_bytes, bin_write_bytes, lenses.size(), 1, false, matched));
@@ -146,6 +148,8 @@ PairSpools build_pair_spools(
     const auto pair_chunk = [&] {
         if (chunk.empty()) return;
         const auto block = matched ? matched->block_id() : 0;
+        std::vector<double> beta_sum;
+        if (selfcal && cfg.selfcal_weight == "beta-sum") beta_sum.resize(chunk.size());
         bcg::KDTree tree(chunk);
         if (matched) {
             selected.assign(chunk.size(), 0);
@@ -154,6 +158,8 @@ PairSpools build_pair_spools(
                 preorder[tree.preorder_point(i)] = static_cast<std::uint32_t>(i);
         }
         std::vector<int> candidates; candidates.reserve(chunk.size());
+        std::vector<std::int64_t> multiplicity(cfg.n_r_bins);
+        std::vector<std::size_t> touched;
         for (std::size_t li = 0; li < n_lenses; ++li) {
             const auto &geo = geometry[li];
             const bool is_real = li < lenses.size();
@@ -180,9 +186,20 @@ PairSpools build_pair_spools(
                 const auto it = std::upper_bound(edges.begin(), edges.end(), radius);
                 const auto bin = static_cast<std::size_t>(it - edges.begin() - 1);
                 const auto lens_index = static_cast<std::int32_t>(li);
+                if (is_real) {
+                    if (multiplicity[bin]++ == 0) touched.push_back(bin);
+                    // Same source-local basis as source_bearing. Avoid another atan2 and sin/cos per pair.
+                    const double north = (s.xyz[0]*s.xyz[0]+s.xyz[1]*s.xyz[1])*l[2] - s.xyz[2]*xy;
+                    const double norm2 = cz*cz + north*north;
+                    auto &sums = spools.lens_bins[bin].pairs.sum;
+                    sums[LensMoments::cos2] += norm2 > 0 ? (cz*cz - north*north)/norm2 : 1.0;
+                    sums[LensMoments::sin2] += norm2 > 0 ? 2*cz*north/norm2 : 0.0;
+                }
                 if (matched) {
                     // Mark the union for decoding; only real matches enter self-calibration.
                     selected[idx] |= is_real ? 3 : 1;
+                    if (is_real && !beta_sum.empty())
+                        beta_sum[idx] += bcg::Cosmology::beta(geo.z, s.zp, geo.chi, s.chi);
                     bins[bin]->append_link(block, preorder[idx], lens_index, radius);
                 } else {
                     const double phi = bcg::source_bearing(s.xyz, l, xy, cz);
@@ -191,11 +208,20 @@ PairSpools build_pair_spools(
                                                       phi, beta, lens_index), radius);
                 }
             }
+            if (!touched.empty()) {
+                const auto &lens = lenses[li];
+                const auto mass = std::pow(10.0L, lens.log_mh);
+                for (auto bin : touched) {
+                    spools.lens_bins[bin].pairs.add(lens, mass, multiplicity[bin]);
+                    multiplicity[bin] = 0;
+                }
+                touched.clear();
+            }
         }
         // Preserve the original source order for the FD-bin sums.
         if (selfcal)
             for (std::size_t i = 0; i < chunk.size(); ++i)
-                if (selected[i] & 2) selfcal->append(chunk[i]);
+                if (selected[i] & 2) selfcal->append(chunk[i], beta_sum.empty() ? 1.0 : beta_sum[i]);
         if (matched) {
             for (std::size_t i = 0; i < chunk.size(); ++i) {
                 const auto idx = tree.preorder_point(i);
@@ -246,7 +272,7 @@ PairSpools build_pair_spools(
     for (auto &bin : spools.random) { bin->finish(); pair_totals[1] += bin->count; }
     if (matched) matched->finish(std::move(geometry));
     if (selfcal) {
-        cfg.calibration = selfcal->finish(comm);
+        cfg.calibration = selfcal->finish(comm, spools.fd_fits);
         cfg.self_calibration_sources = selfcal->selected_sources();
         matched->calibrate(cfg.calibration);
     }

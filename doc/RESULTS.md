@@ -6,10 +6,14 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 | --- | --- |
 | `measurement/ESD_results_measurement.bin` | All measured bins, both sets of jackknife replicas and fit statuses, deleted pair counts, covariance weighting, lens and calibration statistics, cosmology, plus reduced-shear response coefficients, conditional replicas and diagnostics |
 | `measurement/group_info.dat` | Count, mean halo mass, and population standard deviation for groups with at least one lens–source pair |
-| `measurement/ESD_results_fd_points.dat` | FD test points for both Cartesian components when self-calibration is enabled |
+| `measurement/ESD_results_lens_bins.dat` | Contributing real lenses, pair counts, mass and redshift statistics, angular moments and region counts for each measured bin |
+| `measurement/ESD_results_jackknife_regions.dat` | Angular extent and nearest-center spacing for each Jackknife region |
+| `measurement/ESD_results_fd_points.dat` | FD test points and line-fit summaries for both Cartesian components when self-calibration is enabled |
 | `fit/ESD_results/ESD_results_chain.bin` | All retained five-parameter samples and log probabilities in their original ensemble, step, and walker order, plus sampling diagnostics and the measurement reference |
 | `fit/ESD_results/ESD_results_profile_draws.bin` | Joint ESD curve predictions at the selected chain positions and at the global best fit |
 | `ESD_results_fit.png` | PDF-SYM ESD used in the fit, best-fit stellar, centered one-halo, off-center one-halo, two-halo, reduced-shear correction (when enabled) and total curves, plus the corrected total's 68% and 95% posterior bands |
+| `ESD_results_diagnostics.tsv` | Bin selection, region counts and cross tests when diagnostics are requested |
+| `ESD_results_covariance.npz` | Covariances, ordered bin numbers, deletion counts and solver status codes for the same diagnostic run |
 | `ESD_results.dat` | All measured radial bins and measurement statistics |
 | `ESD_results_posterior.png` | Five marginal posteriors with the 16th, 50th and 84th percentiles, and pairwise joint distributions |
 | `ESD_results_fd.png` | FD test for both Cartesian components when the saved measurement used self-calibration and its point table is available |
@@ -24,9 +28,32 @@ The ESD fit plot uses a logarithmic vertical axis from $10^{-1}$ to $10^3$ in $h
 
 Each successful measurement writes one row to `measurement/group_info.dat`. It counts each group with at least one accepted pair once across all radial bins and MPI ranks, including groups whose only pairs are in bins too sparse for PDF-SYM. Each group has equal weight. The mean and population standard deviation use linear halo masses in solar masses divided by `h`. Subsequent measurements in the same result directory replace this file.
 
+## Lens statistics by radial bin
+
+`measure` and `all` write `*_lens_bins.dat` and `*_jackknife_regions.dat`. Generating these tables for an older measurement requires a new measurement because the snapshot omits individual lens positions and memberships. Both files use the first comment as a column header for `numpy.genfromtxt(path, names=True)`.
+
+Each row of `*_lens_bins.dat` covers one original bin, including sparse and empty bins. Radii are comoving Mpc/h. Only accepted real lens–source pairs enter these statistics.
+
+| Fields | Interpretation |
+| --- | --- |
+| `n_lens`, `n_pair` | Distinct contributing lenses across all ranks and total pairs in this bin |
+| `mean_halo_mass`, `mean_log10_halo_mass`, `mean_stellar_mass` | Arithmetic mean of linear catalog halo masses, mean of their base-10 logarithms, and mean BCG stellar mass. Linear units are Msun/h. Stellar mass is `nan` for other center choices. |
+| `mean_z`, `std_z` | Lens redshift mean and population standard deviation |
+| `pair_mean_*`, `pair_std_z` | The same mass and redshift statistics weighted by each lens's pair count. The unprefixed fields count each lens once. |
+| `mean_cos2phi`, `mean_sin2phi` | Pair means of $\cos(2\phi)$ and $\sin(2\phi)$ using the source-local shear rotation angle. Values near zero indicate cancellation of the spin-2 projection. |
+| `active_reg`, `neff` | Regions with pairs and Kish count $(\sum_r n_r)^2/\sum_r n_r^2$ for real pair counts $n_r$, before any failed deletion or fit cuts. Both are zero for an empty bin. |
+
+The angular and population means of empty bins are `nan`. The fit may use different region counts after accounting for solver failures and randoms. These tables have no effect on the fitted lens population.
+
+## Jackknife angular scales
+
+`*_jackknife_regions.dat` uses one-based region IDs. It gives the spherical clustering center, the count and mean redshift of the lenses used to form the region, their RMS and maximum angular offsets, and the nearest other center and its separation. Angles are in degrees. A singleton can have zero internal extent and finite center spacing.
+
+`theta_rmax_deg` converts the outer **measurement** edge to an angle at the region's mean lens redshift using $R_{\max}/\chi(\bar z)$. `rmax_over_spacing` divides that angle by `nearest_center_deg`. The spacing is a proxy for angular width and does not account for the shear mask. No bins are dropped on this basis.
+
 ## FD test points
 
-With `[calibration] self-calibrate = true`, `measure` and `all` save the FD points as soon as the bin calculations finish. The table is available if the subsequent line fit or calibration validation fails.
+With `[calibration] self-calibrate = true`, `measure` and `all` write the original nine-column table even when a line fit or gain check fails. The `# fd_calibration` comment records the weighting, FD limits and bin count. The two `# fd_fit` comments report the source and valid-bin counts, status, $m,c$, their standard errors and covariance, $\chi^2$ and degrees of freedom (valid bins minus two). Reduced $\chi^2$ is reported only for positive degrees of freedom. A failed regression records its reason. These uncertainties describe the FD fit only. The ESD errors still condition on fixed calibration coefficients.
 
 | Columns | Contents |
 | --- | --- |
@@ -42,6 +69,8 @@ During `pull`, the FD plot uses the valid bins, their saved error bars, the cali
 
 ## ESD data table
 
+Set `[fit] radius-min` and `radius-max` independently of `[measurement] r-min` and `r-max`. Only whole valid bins inside the requested interval enter the fit. The five-parameter fit requires at least six. The table retains every measurement row. For new fits a header comment records requested and actual bounds in comoving Mpc/h and the one-based list of fitted bins. `pull` restores the saved selection even when the INI has changed.
+
 Each row describes one radial interval. Radii are in comoving Mpc divided by `h`. ESD and its errors are in `h` solar masses per square parsec.
 
 | Columns, starting at 1 | Contents |
@@ -55,9 +84,9 @@ An unavailable value appears as `nan`. The table retains bins without complete j
 
 ## Refitting a measurement
 
-Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackknife-weight = equal` and `jackknife-weight = pair`, or `reduced-shear-order = 0`, `1`, and `2`. Choose a separate output directory for each fit. Measurements without random centers use snapshot version 3. With random centers, matched deletions use version 4 and a fixed full random signal uses version 5. The chain and curve archives use version 4. Each fit records its measurement, weighting, reduced-shear order, domain limits and diagnostics, so that `pull` reproduces the fitted total and error bars using the saved choices.
+Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackknife-weight = equal` and `jackknife-weight = pair`, or `reduced-shear-order = 0`, `1`, and `2`. Choose a separate output directory for each fit. New snapshots use version 6 when random centers, stellar size cuts or beta weighting are active. Other snapshots retain version 3. The reader supports versions 2 through 6. See [diagnostic products](SYSTEMATICS.md). The chain and curve archives use version 4. Each fit records its measurement, weighting, reduced-shear order, domain limits and diagnostics, so that `pull` reproduces the fitted total and error bars using the saved choices.
 
-With random subtraction enabled, the table reports the full real-minus-random ESD. Its comments include `random_jackknife`, the random estimates and pair counts by radial bin. Version 4 stores real and random replicas for the corrected covariance. Version 5 stores real replicas and only the full random signal and its fit statuses. Each real replica uses that same offset, so its error bars reflect only the real-lens covariance. Reading version 5 requires an executable that supports fixed random subtraction.
+With random subtraction enabled, the table reports the full real-minus-random ESD. Its comments include `random_jackknife`, the random estimates and pair counts by radial bin. Legacy version 4 stores real and random replicas for the corrected covariance. Version 5 stores real replicas and only the full random signal and its fit statuses. Each real replica uses that same offset, so its error bars reflect only the real-lens covariance. Reading version 5 requires an executable that supports fixed random subtraction.
 
 Legacy version 2 measurements are usable with an explicit uncorrected fit. Legacy version 3 fit archives remain readable by `pull` as historical uncorrected results. A corrected fit needs a new measurement with valid saved response coefficients. The eight data columns are unchanged: `ESD_meas` remains the measured PDF-SYM proxy, while correction is applied to the model. Response coefficients and the saved fit mode appear in comment lines.
 

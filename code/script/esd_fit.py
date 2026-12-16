@@ -1,9 +1,12 @@
 """Five-parameter group lensing fit called by the embedded Python runtime."""
 
+import sys
+
 import emcee
 import numpy as np
 from scipy.linalg import solve_triangular
 
+from esd_systematics import HaloPrior, boost_calibration
 from esd_nfw import OffsetNfw, RHO_CRITICAL, halo_radius, nfw_esd, nfw_scales
 from esd_two_halo import TwoHalo, nonlinear_correlation
 from esd_reduced_shear import ReducedShearProfile
@@ -96,7 +99,8 @@ class FitProblem:
     # ==========================================
     def __init__(self, radius, measured, cov, stellar_mass, omega_m, corr_bytes,
                  response=None, response_noise=None, reduced_shear_order=0, max_kappa=0.2, max_tail=0.001,
-                 hartlap_factor=1.0):
+                 hartlap_factor=1.0, options=None, redshift=None, measurement_id=0, bins=None,
+                 h=None, sigma8=None):
         self.r = np.asarray(radius)
         self.y = np.asarray(measured)
         self.cov = np.asarray(cov).reshape((self.r.size, self.r.size))
@@ -106,7 +110,26 @@ class FitProblem:
             raise ValueError("The tangential jackknife covariance is not positive definite") from exc
         if not 0 < hartlap_factor <= 1:
             raise ValueError("Hartlap factor must be in (0, 1]")
+        if np.linalg.matrix_rank(self.cov/np.sqrt(np.outer(self.cov.diagonal(), self.cov.diagonal()))) < len(self.r):
+            raise ValueError("The tangential jackknife correlation matrix is rank deficient")
         self.whitener = np.sqrt(hartlap_factor) * solve_triangular(cholesky, np.eye(self.r.size), lower=True)
+        options = options or {}
+        self.settings = {key: options[key] for key in ("hartlap_count", "hartlap_enabled",
+                         "cross_null_test", "boost_mode", "halofit_version") if key in options}
+        self.settings.update(camb_version=getattr(sys.modules.get("camb"), "__version__", None),
+                             omega_m=omega_m, h=h, sigma8=sigma8, redshift=redshift)
+        self.priors = []
+        for kind in ("concentration", "halo_bias"):
+            if options.get(kind):
+                prior = HaloPrior(options[kind], kind, redshift, omega_m, h)
+                self.priors.append(prior)
+                self.settings[kind] = prior.info
+        self.dilution = None
+        if options.get("boost_mode") == "apply":
+            self.dilution, self.dilution_cov, self.settings["boost"] = boost_calibration(
+                options["boost_json"], measurement_id, bins)
+            self.data_cov = self.cov / hartlap_factor
+            self.base_logdet = np.linalg.slogdet(self.data_cov)[1]
         correlation = np.frombuffer(corr_bytes, dtype=np.float64).reshape(-1, 2)
         if reduced_shear_order not in (0, 1, 2) or not 0 < max_kappa <= 0.3 or not 0 < max_tail <= 0.01:
             raise ValueError("Invalid reduced-shear expansion order or weak-domain limits")
@@ -134,23 +157,35 @@ class FitProblem:
         two_halo = self.two_halo if two_halo is None else two_halo
         return self.model.prediction(theta, radius, two_halo, self.response_at(radius), self.reduced_shear_order)
 
-    # ==========================================
-    # Function: log_probability
-    # Method: Apply flat priors, then evaluate the complete non-diagonal likelihood.
-    # ==========================================
+    def log_prior(self, theta):
+        return sum((prior(theta) for prior in self.priors), np.zeros(len(theta)))
+
+    def likelihood_terms(self, model):
+        """Return the data quadratic and log determinant relative to the uncalibrated case."""
+        if self.dilution is None:
+            residual = (self.y - model) @ self.whitener.T
+            return np.sum(residual*residual, axis=1), 0.
+        # Marginalize an independent Gaussian response, scaling only the JK precision.
+        cov = self.data_cov + model[:, :, None]*self.dilution_cov*model[:, None, :]
+        chol = np.linalg.cholesky(cov)
+        residual = np.linalg.solve(chol, (self.y - model*self.dilution)[..., None])[..., 0]
+        logdet = 2*np.log(np.diagonal(chol, axis1=1, axis2=2)).sum(axis=1)
+        return np.sum(residual*residual, axis=1), logdet - self.base_logdet
+
     def log_probability(self, theta):
         theta = np.asarray(theta)
         in_prior = np.all((theta > LOWER) & (theta < UPPER), axis=1)
         log_p = np.full(theta.shape[0], -np.inf)
         if np.any(in_prior):
             prediction = self.prediction(theta[in_prior])
-            residual = (self.y - prediction["total"]) @ self.whitener.T
-            valid = np.all(np.isfinite(residual), axis=1)
+            valid = np.all(np.isfinite(prediction["total"]), axis=1)
             if self.reduced_shear_order:
                 valid &= np.all(np.abs(prediction["kappa"]) < self.max_kappa, axis=1)
                 valid &= np.all(prediction["tail"] < self.max_tail, axis=1)
-            values = -0.5*np.sum(residual*residual, axis=1)
-            log_p[in_prior] = np.where(valid, values, -np.inf)
+            if np.any(valid):
+                q, det = self.likelihood_terms(prediction["total"][valid])
+                values = -0.5*(q+det) + self.log_prior(theta[in_prior][valid])
+                log_p[np.flatnonzero(in_prior)[valid]] = np.where(np.isfinite(values), values, -np.inf)
         return log_p
 
 
@@ -163,7 +198,7 @@ def sample_ensemble(problem, walkers, steps, burn, seed, ensemble):
     sampler = emcee.EnsembleSampler(walkers, len(PARAMETERS), problem.log_probability, vectorize=True)
     sampler.random_state = np.random.RandomState(rng.integers(2**32)).get_state()
     initial = rng.uniform(LOWER, UPPER, size=(walkers, len(PARAMETERS)))
-    if problem.reduced_shear_order:
+    if problem.reduced_shear_order or problem.priors or problem.dilution is not None:
         # Draw from the explicit weak-domain prior; never initialize walkers at -inf.
         valid = np.isfinite(problem.log_probability(initial))
         for _ in range(1000):
@@ -264,7 +299,30 @@ def finish_fit(problem, chain_bytes, stats_bytes, shape, archive, context):
     stats = np.frombuffer(stats_bytes, dtype=np.float64).reshape((ensembles, 6))
     flat = chain.reshape(-1, 6)
     best_index = int(np.argmax(flat[:, -1]))
-    chi2 = float(-2.0 * flat[best_index, -1])
+    # Keep the uncalibrated path O(1) in extra memory even for long production chains.
+    best = flat[best_index]
+    prior = float(problem.log_prior(best[None, :-1])[0])
+    loglike = float(best[-1]) - prior
+    minimum, chi2 = best_index, -2*loglike
+    min_chi2 = chi2
+    if problem.priors or problem.dilution is not None:
+        # The model-dependent determinant and prior are not part of the data quadratic.
+        chunk = 256 if problem.dilution is not None else 65536
+        for start in range(0, len(flat), chunk):
+            part = flat[start:start+chunk]
+            if problem.dilution is None:
+                q = -2*(part[:, -1] - problem.log_prior(part[:, :-1]))
+            else:
+                q = problem.likelihood_terms(problem.prediction(part[:, :-1])["total"])[0]
+            if start <= best_index < start+len(part):
+                chi2 = float(q[best_index-start])
+            index = int(np.argmin(q))
+            if not start or q[index] < min_chi2:
+                minimum, min_chi2 = start+index, float(q[index])
+    context = dict(context, systematics=problem.settings, fit_statistics=dict(
+        chi2_map=chi2, loglike_map=loglike, logprior_map=prior, logpost_map=float(best[-1]),
+        map_index=best_index, min_data_chi2=min_chi2, min_chi2_index=minimum,
+        min_chi2_parameters=flat[minimum, :-1].tolist()))
     dof = problem.r.size - len(PARAMETERS)
     curves = evaluate_profile_draws(problem, flat[:, :-1], best_index, context["profile_draws"], context["seed"])
     context = dict(context, reduced_shear=reduced_shear_diagnostics(problem, flat[:, :-1], best_index))

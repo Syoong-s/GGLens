@@ -20,6 +20,7 @@ public:
     void setup(const FitInput &input, const std::vector<double> &corr);
     FitChain sample(const Config &cfg, int ensemble);
     void finish(const FitChain &chain, const Config &cfg, const FitInput &input);
+    void diagnose(const Config &, const FitInput &);
     void pull(const Config &cfg);
 };
 

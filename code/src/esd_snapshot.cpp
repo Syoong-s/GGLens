@@ -7,6 +7,8 @@ namespace bcg_esd {
 namespace {
 constexpr char magic[] = "FQESDMEA";
 constexpr std::uint32_t version = 3;
+constexpr std::uint32_t parent_version = 6;
+constexpr std::uint32_t fd_version = 7;
 constexpr std::uint32_t random_version = 4;
 constexpr std::uint32_t fixed_random_version = 5; // Only full random values and their PDF statuses.
 
@@ -155,7 +157,7 @@ std::string calibration_summary(const Measurement &measurement) {
 
 // ==========================================
 // Function: write_measurement
-// Method: Keep the existing snapshot format unless random measurements need an appended section.
+// Method: Keep the v3/v6 layout for manual calibration. Append both line summaries for self-calibration.
 // ==========================================
 void write_measurement(const bcg::fs::path &path, const Measurement &m) {
     const bool has_random = !m.random_bins.empty();
@@ -166,8 +168,8 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
         const auto &[center, cosmology, sample, radial_bins] = m.metadata;
         const auto &cal = m.calibration;
         out.write(magic, sizeof(magic) - 1);
-        const auto random_format = m.random_jackknife ? random_version : fixed_random_version;
-        out.put(has_random ? random_format : version);
+        const bool extended = has_random || m.pixel_scale > 0 || m.fd_fits.has_value();
+        out.put(m.fd_fits ? fd_version : extended ? parent_version : version);
         out.put(static_cast<std::uint32_t>(center));
         out.put(static_cast<std::uint32_t>(radial_bins));
         out.put(static_cast<std::uint32_t>(sample.regions));
@@ -204,7 +206,28 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
                 for (auto status : component) out.put(static_cast<std::uint8_t>(status));
         }
         for (const auto &bin : m.bins) write_response(out, bin.reduced_shear, sample.regions);
+        if (extended) {
+            out.put(static_cast<std::uint32_t>((!has_random ? 0 : m.random_jackknife ? 1 : 2) | (m.beta_weighted ? 4 : 0)));
+            out.put(m.pixel_scale);
+        }
+        if (m.fd_fits) {
+            for (const auto &fit : *m.fd_fits) {
+                // m and c already occupy the original calibration header.
+                out.put(fit.sigma_m);
+                out.put(fit.sigma_c);
+                out.put(fit.covariance);
+                out.put(fit.chi2);
+                out.put(static_cast<std::uint32_t>(fit.count));
+            }
+        }
         if (has_random) {
+            for (const auto *counts : {&m.parent_real, &m.parent_random}) {
+                if (counts->size() != static_cast<std::size_t>(sample.regions))
+                    throw std::runtime_error("Missing parent center counts");
+                for (int value : *counts) out.put(static_cast<std::uint32_t>(value));
+            }
+            if (m.nz.size() != 22) throw std::runtime_error("Missing parent redshift histograms");
+            out.write(m.nz.data(), m.nz.size());
             out.put(m.random_lenses);
             const int random_regions = m.random_jackknife ? sample.regions : 0;
             for (const auto &bin : m.random_bins) write_random_bin(out, bin, random_regions);
@@ -225,9 +248,9 @@ Measurement read_measurement(const bcg::fs::path &path) {
         if (std::string(prefix, sizeof(prefix)) != magic)
             throw std::runtime_error("Unsupported measurement snapshot format");
         const auto saved_version = in.get<std::uint32_t>();
-        if (saved_version < 2 || saved_version > fixed_random_version)
+        if (saved_version < 2 || saved_version > fd_version)
             throw std::runtime_error("Unsupported measurement snapshot version " + std::to_string(saved_version) +
-                " (expected 2–" + std::to_string(fixed_random_version) + "). Rerun the measure stage with this binary.");
+                " (expected 2–" + std::to_string(fd_version) + "). Rerun the measure stage with this binary.");
         const auto center = in.get<std::uint32_t>();
         const auto n = in.get<std::uint32_t>();
         const auto regions = in.get<std::uint32_t>();
@@ -319,13 +342,68 @@ Measurement read_measurement(const bcg::fs::path &path) {
         }
         if (saved_version >= 3)
             for (auto &bin : m.bins) bin.reduced_shear = read_response(in, sample.regions);
-        if (saved_version == random_version || saved_version == fixed_random_version) {
-            m.random_jackknife = saved_version == random_version;
+        unsigned mode = saved_version == random_version ? 1 : saved_version == fixed_random_version ? 2 : 0;
+        if (saved_version >= parent_version) {
+            mode = in.get<std::uint32_t>();
+            m.beta_weighted = mode & 4;
+            mode &= ~4u;
+            if (m.beta_weighted && m.calibration_sources < 0)
+                throw std::runtime_error("Missing beta-weighted calibration");
+            m.pixel_scale = in.get<double>();
+            if (mode > 2 || !std::isfinite(m.pixel_scale) || m.pixel_scale < 0)
+                throw std::runtime_error("Invalid measurement extension");
+            if (saved_version == fd_version) {
+                auto &fits = m.fd_fits.emplace();
+                for (std::size_t i = 0; i < fits.size(); ++i) {
+                    auto &fit = fits[i];
+                    fit.m = calibration[i];
+                    fit.c = calibration[i+2];
+                    fit.sigma_m = in.get<double>();
+                    fit.sigma_c = in.get<double>();
+                    fit.covariance = in.get<double>();
+                    fit.chi2 = in.get<double>();
+                    const auto valid = in.get<std::uint32_t>();
+                    if (valid < 2 || valid > fd_bins || !std::isfinite(fit.sigma_m) || fit.sigma_m <= 0 ||
+                        !std::isfinite(fit.sigma_c) || fit.sigma_c <= 0 || !std::isfinite(fit.covariance) ||
+                        std::abs(fit.covariance) > fit.sigma_m*fit.sigma_c*(1+1e-12) ||
+                        !std::isfinite(fit.chi2) || fit.chi2 < 0)
+                        throw std::runtime_error("Invalid FD regression summary");
+                    fit.count = static_cast<int>(valid);
+                }
+            }
+            if (mode) {
+                for (auto *counts : {&m.parent_real, &m.parent_random}) {
+                    counts->resize(regions);
+                    for (auto &value : *counts) {
+                        const auto number = in.get<std::uint32_t>();
+                        if (number > std::numeric_limits<int>::max())
+                            throw std::runtime_error("Invalid parent center count");
+                        value = static_cast<int>(number);
+                    }
+                }
+                m.nz.resize(22);
+                in.read(m.nz.data(), m.nz.size());
+                if (!std::isfinite(m.nz[0]) || !std::isfinite(m.nz[1]) || m.nz[1] <= m.nz[0] ||
+                    std::any_of(m.nz.begin()+2, m.nz.end(), [](double x) {
+                        return !std::isfinite(x) || x < 0 || x != std::floor(x);
+                    })) throw std::runtime_error("Invalid redshift histograms");
+            }
+        }
+        if (mode) {
+            m.random_jackknife = mode == 1;
             const auto random_regions = m.random_jackknife ? regions : 0;
             if (in.remaining() != 16 + n*(34 + 26ULL*random_regions))
                 throw std::runtime_error("Invalid random measurement snapshot length");
             m.random_lenses = in.get<std::int64_t>();
             if (m.random_lenses <= 0) throw std::runtime_error("Invalid random lens count");
+            if (!m.nz.empty()) {
+                const auto real_total = std::accumulate(m.parent_real.begin(), m.parent_real.end(), 0LL);
+                if (real_total < sample.n_lenses ||
+                    std::accumulate(m.parent_random.begin(), m.parent_random.end(), 0LL) != m.random_lenses ||
+                    std::accumulate(m.nz.begin()+2,m.nz.begin()+12,0.) != real_total ||
+                    std::accumulate(m.nz.begin()+12,m.nz.end(),0.) != m.random_lenses)
+                    throw std::runtime_error("Mismatched parent center counts");
+            }
             for (const auto &bin : m.bins) m.random_bins.push_back(read_random_bin(in, bin, random_regions));
         }
         m.id = in.verify();
@@ -356,7 +434,8 @@ std::string format_esd_table(const Measurement &m, const std::string &source) {
     if (m.photometry_selected >= 0) out << "# photometry_select_ge_1=" << m.photometry_selected << '\n';
     if (m.calibration_sources >= 0)
         out << "# Self-calibration: Cartesian unique all-R union, sources=" << m.calibration_sources
-            << ", FD interval=[" << -m.fd_limit << ',' << m.fd_limit << "], bins=" << m.fd_bins << '\n';
+            << ", weight=" << (m.beta_weighted ? "beta-sum" : "row") << ", FD interval=[" << -m.fd_limit << ',' << m.fd_limit << "], bins=" << m.fd_bins << '\n';
+    if (m.pixel_scale > 0) out << "# stellar_pixel_scale_arcsec=" << m.pixel_scale << '\n';
     if (m.random_lenses) {
         out << "# random_subtraction=true random_lenses=" << m.random_lenses << '\n'
             << "# random_jackknife=" << (m.random_jackknife ? "true" : "false") << '\n';

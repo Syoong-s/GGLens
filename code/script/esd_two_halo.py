@@ -8,9 +8,9 @@ from scipy.interpolate import PchipInterpolator
 
 # ==========================================
 # Function: nonlinear_correlation
-# Method: Normalize CAMB to sigma8 and transform the original-Halofit spectrum with FFTLog.
+# Method: Normalize CAMB to sigma8 and transform the configured nonlinear spectrum with FFTLog.
 # ==========================================
-def nonlinear_correlation(omega_m, h, omega_b_h2, spectral_index, sigma8, neutrino_mass, z):
+def nonlinear_correlation(omega_m, h, omega_b_h2, spectral_index, sigma8, neutrino_mass, z, halofit_version="original"):
     import camb
     from camb import model
 
@@ -21,7 +21,9 @@ def nonlinear_correlation(omega_m, h, omega_b_h2, spectral_index, sigma8, neutri
     p.WantCls = False
     p.set_matter_power(redshifts=[z, 0.0], kmax=100*h, nonlinear=True)
     p.NonLinear = model.NonLinear_pk
-    p.NonLinearModel.set_params(halofit_version="original")
+    if halofit_version not in ("original", "takahashi", "mead2020"):
+        raise ValueError("Unknown nonlinear spectrum")
+    p.NonLinearModel.set_params(halofit_version=halofit_version)
     result = camb.get_results(p)
     amplitude = 2.1e-9 * (sigma8 / result.get_sigma8_0())**2
     p.InitPower.set_params(As=amplitude, ns=spectral_index)

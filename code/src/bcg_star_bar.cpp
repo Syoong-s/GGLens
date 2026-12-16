@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <iostream>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -148,8 +149,15 @@ double fit_global_star_cut(const BarRows &bar,
     std::int64_t global_count = 0;
     MPI_Allreduce(&local_sum, &global_sum, 1, MPI_DOUBLE, MPI_SUM, comm);
     MPI_Allreduce(&local_count, &global_count, 1, MPI_INT64_T, MPI_SUM, comm);
-    if (global_count <= 1)
-        return best_mag >= 0 ? initial + 0.05 * multiplier : 0.6;
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    if (global_count <= 1) {
+        const double threshold = best_mag >= 0 ? initial + 0.05 * multiplier : 0.6;
+        if (!rank) std::cout << "Global stellar locus: fallback=1 peak="
+                             << (best_mag >= 0 ? initial : std::numeric_limits<double>::quiet_NaN())
+                             << " threshold=" << threshold << std::endl;
+        return threshold;
+    }
 
     const double mean = global_sum / static_cast<double>(global_count);
     double local_sq = 0;
@@ -161,7 +169,10 @@ double fit_global_star_cut(const BarRows &bar,
     });
     double global_sq = 0;
     MPI_Allreduce(&local_sq, &global_sq, 1, MPI_DOUBLE, MPI_SUM, comm);
-    return mean + multiplier * std::sqrt(global_sq / (global_count - 1));
+    const double threshold = mean + multiplier * std::sqrt(global_sq / (global_count - 1));
+    if (!rank) std::cout << "Global stellar locus: fallback=0 peak=" << mean
+                         << " threshold=" << threshold << std::endl;
+    return threshold;
 }
 
 // ==========================================
@@ -193,6 +204,7 @@ std::vector<int> global_exposure_ids(const BarRows &bar, MPI_Comm comm) {
 struct ExposureFits {
     std::vector<double> means, sigmas;
     std::vector<unsigned char> skipped;
+    std::size_t wider_searches;
 };
 
 // ==========================================
@@ -352,7 +364,8 @@ ExposureFits fit_exposure_star_cuts(
             stddev[e] = std::max(stddev[e], 0.005);
         }
     }
-    return {std::move(mean), std::move(stddev), std::move(skip)};
+    return {std::move(mean), std::move(stddev), std::move(skip),
+            static_cast<std::size_t>(std::count(fallback.begin(), fallback.end(), 1))};
 }
 
 // ==========================================
@@ -375,11 +388,12 @@ StarBarCuts fit_star_bar(const BarRows &bar, const Cuts &cuts, MPI_Comm comm, st
     std::vector<unsigned char> skipped(n, 0);
     const std::size_t batch_size = std::max<std::size_t>(1, budget / 8 / 17000);
     double mean_sum = 0, sigma_sum = 0;
-    std::size_t success = 0;
+    std::size_t success = 0, wider_searches = 0;
     for (std::size_t first = 0; first < n; first += batch_size) {
         const auto last = std::min(first + batch_size, n);
         std::vector<int> ids(result.ids.begin() + first, result.ids.begin() + last);
         const auto fits = fit_exposure_star_cuts(bar.subset(ids.front(), ids.back()), ids, comm);
+        wider_searches += fits.wider_searches;
         for (std::size_t i = first; i < last; ++i) {
             const auto j = i - first;
             skipped[i] = fits.skipped[j];
@@ -391,6 +405,13 @@ StarBarCuts fit_star_bar(const BarRows &bar, const Cuts &cuts, MPI_Comm comm, st
     }
     const double fallback_mean = success ? mean_sum / success : 0.5;
     const double fallback_sigma = success ? sigma_sum / success : 0.05;
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    if (!rank) std::cout << "Exposure stellar loci: exposures=" << n << " wider_search=" << wider_searches
+                         << " failed=" << n-success << " fallback_fraction="
+                         << (n ? static_cast<double>(n-success)/n : 0)
+                         << " mean_peak=" << (success ? fallback_mean : std::numeric_limits<double>::quiet_NaN())
+                         << std::endl;
     for (std::size_t i = 0; i < n; ++i) if (skipped[i])
         result.thresholds[i] = fallback_mean + cuts.expo_bar_mltp * fallback_sigma;
     return result;

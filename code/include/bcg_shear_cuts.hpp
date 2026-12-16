@@ -18,6 +18,7 @@ constexpr bool cut_enabled(double threshold) {
 // Method: Keep the configured cuts and their shared column dependencies together.
 // ==========================================
 struct Cuts {
+    double pixel_scale = 0.2628; // arcsec per pixel, for stellar size cuts only
     double gf_lim = cut_off; // [calibration] FD cut. The FD grid has its own fallback.
     double star_bar_mltp = cut_off, expo_bar_mltp = cut_off, max_dup = cut_off;
     std::vector<int> excluded_ccds; // Sorted during configuration validation.

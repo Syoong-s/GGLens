@@ -124,27 +124,31 @@ def render_fit(radius, measured, covariance, profiles, chi2, dof, path, title):
         ax.plot(r, values, label=label, color=color, linestyle=linestyle, linewidth=1.4)
     ax.errorbar(radius, measured, yerr=np.sqrt(np.diag(covariance)),
                 color="#252525", fmt="o", ms=4, capsize=2, zorder=3, label="PDF-SYM ESD")
-    ax.text(0.08, 0.06, rf"$\chi^2/\nu={chi2:.2f}/{dof}$", transform=ax.transAxes)
+    ax.text(0.08, 0.06, rf"$\chi^2_{{\rm data,MAP}}/\nu_{{\rm nom}}={chi2:.2f}/{dof}$", transform=ax.transAxes)
     ax.legend(frameon=False, ncol=2, fontsize=9)
     save_figure(fig, path, 220)
 
 
-def render_fd_test(path, points, calibration, limit):
+def render_fd_test(path, points, calibration, limit, statistics):
     import matplotlib
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
 
-    fig, axes = plt.subplots(1, 2, figsize=(8.6, 4.0))
+    fig, axes = plt.subplots(1, 2, figsize=(9.6, 4.8))
     fig.suptitle("Field-distortion self-calibration")
     field = np.array([-limit, limit])
     for component, (ax, rows, (m, c)) in enumerate(zip(axes, points, calibration), 1):
         gf, shear, sigma = np.asarray(rows).reshape(-1, 3).T
         ax.plot(field, field, color="0.55", linestyle="--", linewidth=1.1, label=r"$\hat g = g_f$")
-        ax.plot(field, (1 + m)*field + c, color="#247a69", linewidth=1.5,
-                label=rf"Fit  $m={m:.3g}$, $c={c:.3g}$")
+        sm, sc, chi2, dof = statistics[component-1]
+        ax.plot(field, (1 + m)*field + c, color="#247a69", linewidth=1.5, label="Fit")
+        summary = (rf"$m={m:.4g}\pm{sm:.2g}$" + "    "
+                   + rf"$c=({1e4*c:.3g}\pm{1e4*sc:.2g})\times10^{{-4}}$" + "\n"
+                   + rf"$\chi^2={chi2:.2f}$    dof = {dof}    valid bins = {dof+2}")
         ax.errorbar(gf, shear, yerr=sigma, fmt="o", color="#123b65", ms=3.5, capsize=2,
                     zorder=3, label="FD bins")
         ax.set(xlabel=rf"Field distortion $g_{{f,{component}}}$", title=rf"Component $g_{component}$")
+        ax.set_xlabel(ax.get_xlabel()+"\n"+summary, fontsize=10)
         ax.ticklabel_format(style="sci", scilimits=(-2, 2), useMathText=True)
         ax.legend(frameon=False, fontsize=8)
     axes[0].set_ylabel(r"Measured shear $\hat g$")
@@ -216,7 +220,9 @@ def open_saved_fit(archive):
     fit = load_fit(archive)
     chain, _ = fit
     max_failed = chain.metadata.get("jackknife_max_failed", 0)
-    return fit, chain.measurement_path, chain.measurement_id, chain.jackknife_weight, max_failed
+    selection = chain.metadata.get("radius_selection", {})
+    return (fit, chain.measurement_path, chain.measurement_id, chain.jackknife_weight, max_failed,
+            chain.metadata.get("separate", False), selection.get("requested_min"), selection.get("requested_max"))
 
 
 # ==========================================
@@ -231,8 +237,15 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
     measured = np.asarray(measured)
     covariance = np.asarray(covariance).reshape((len(radii), len(radii)))
     chain, draws = saved
+    from esd_systematics import selected_radii
+    selection = selected_radii(context["audit"])
+    archived = chain.metadata.get("radius_selection")
+    if archived is not None and archived["bins"] != selection["bins"]:
+        raise ValueError("Reconstructed radial selection disagrees with the archived fit")
     _, best = chain.best_sample()
-    chi2, dof = -2 * best[-1], len(radii) - 5
+    stats = chain.metadata.get("fit_statistics", {})
+    chi2, dof = stats.get("chi2_map", -2 * best[-1]), len(radii) - 5
+    settings = chain.metadata.get("systematics", {})
     profiles = plot_profiles(draws, radii, context["stellar_mass"])
     profiles = split_one_halo(profiles, best, context["omega_m"])
     title = context["title"] or chain.title or f'{context["center"].upper()}-centered group lensing'
@@ -250,6 +263,9 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
         annotation = (f"# fit_reduced_shear_order={rs['order']} "
                       f"max_kappa={rs.get('max_kappa', 'none')} "
                       f"max_tail={rs.get('max_tail', 'none')}\n")
+        annotation += (f"# fit_radius_min={selection['requested_min']} fit_radius_max={selection['requested_max']} "
+                       f"actual_min={selection['actual_min']:.17g} actual_max={selection['actual_max']:.17g} "
+                       f"unit=comoving_Mpc_over_h bins={','.join(map(str, selection['bins']))}\n")
         hartlap = chain.metadata.get("hartlap", {})
         annotation += (f"# fit_hartlap={str(hartlap.get('enabled', False)).lower()} "
                        f"factor={hartlap.get('factor', 1.0):.17g} "
@@ -259,6 +275,29 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
         failed_summary = context.get("jackknife_failed_summary") or "none"
         annotation += (f"# jackknife_max_failed={chain.metadata.get('jackknife_max_failed', 0)} "
                        f"tolerated_bins={failed_summary}\n")
+        if settings:
+            annotation += (f"# hartlap_count={hartlap.get('count', 'regions')} "
+                           f"random_mode={context['audit']['random_mode']} "
+                           f"random_covariance={context['audit']['random_covariance']} "
+                           f"halofit={settings.get('halofit_version', 'original')} "
+                           f"boost={settings.get('boost_mode', 'off')} table_signal=observed\n")
+        if "minima" in hartlap:
+            n, active, kish = hartlap["minima"]
+            annotation += f"# minimum_regions={n:g} minimum_active={active:g} minimum_kish={kish:.17g}\n"
+        if stats:
+            annotation += (f"# data_chi2_at_MAP={chi2:.17g} nominal_dof={dof} "
+                           f"min_data_chi2={stats['min_data_chi2']:.17g} "
+                           f"loglike_MAP={stats['loglike_map']:.17g} logprior_MAP={stats['logprior_map']:.17g} "
+                           f"logpost_MAP={stats['logpost_map']:.17g}\n")
+        if settings.get("cross_null_test") or settings.get("boost_mode", "off") != "off":
+            from esd_systematics import write_diagnostics
+            rows = write_diagnostics(paths["table"], context["snapshot"], context["audit"], covariance,
+                                     settings, paths.values())
+            if settings["boost_mode"] == "apply":
+                fit = rows[:, 10].astype(bool)
+                measured = rows[fit, -2]
+                covariance = np.diag(rows[fit, -1]**2)
+                title += " (boost corrected)"
         staged["table"].write_bytes(table+annotation.encode("utf-8"))
         render_fit(radii, measured, covariance, profiles, chi2, dof, staged["esd"], title)
         render_posterior(chain.states[:5], chain.weights, staged["posterior"])

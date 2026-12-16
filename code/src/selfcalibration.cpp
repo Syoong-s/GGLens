@@ -6,7 +6,7 @@ namespace bcg_esd {
 namespace {
 void write_fd_points(const bcg::fs::path &path, const std::vector<double> &edges,
                      const std::array<std::vector<FdCalibrationPoint>, 2> &points,
-                     std::int64_t selected) {
+                     std::int64_t selected, const std::string &summary) {
     bcg::archive::publish(path, [&](const auto &temporary) {
         std::ofstream out(temporary);
         if (!out) throw std::runtime_error("Cannot write FD points: " + path.string());
@@ -16,7 +16,7 @@ void write_fd_points(const bcg::fs::path &path, const std::vector<double> &edges
             << "# Bin numbers start at 1. FD intervals use gf_low <= gf < gf_high.\n"
             << "# status 0 = valid, 1 = too few sources, 2 = invalid PDF_SYM fit\n"
             << "# sigma is the PDF_SYM curvature error\n"
-            << "# all_R_sources=" << selected << '\n'
+            << "# all_R_sources=" << selected << '\n' << summary
             << std::scientific << std::setprecision(std::numeric_limits<double>::max_digits10 - 1);
 
         const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -71,7 +71,8 @@ FdLineFit fit_selfcal_line(const std::vector<FdCalibrationPoint> &points) {
     for (const auto &p : points) if (p.status == 0 && p.count > 0 &&
         std::isfinite(p.field) && std::isfinite(p.value) && std::isfinite(p.sigma) && p.sigma > 0)
         fit.chi2 += std::pow((p.value-(1+fit.m)*p.field-fit.c)/p.sigma, 2);
-    if (!(std::isfinite(fit.m) && std::isfinite(fit.c) && std::isfinite(fit.sigma_m) && std::isfinite(fit.sigma_c)))
+    if (!(std::isfinite(fit.m) && std::isfinite(fit.c) && std::isfinite(fit.sigma_m) && std::isfinite(fit.sigma_c)
+          && fit.sigma_m > 0 && fit.sigma_c > 0 && std::isfinite(fit.covariance) && std::isfinite(fit.chi2)))
         throw std::runtime_error("Nonfinite self-calibration line fit");
     return fit;
 }
@@ -90,19 +91,21 @@ SelfCalibration::SelfCalibration(const Config &cfg, const bcg::ScratchSpace &scr
     const auto bytes = std::min<std::size_t>(64 * 1024,
         cfg.memory_bytes()/16/(2*static_cast<std::size_t>(cfg.selfcal_fd_bins)));
     for (int component = 0; component < 2; ++component) {
+        weight_sum_[component].assign(cfg.selfcal_fd_bins, 0);
         field_sum_[component].assign(cfg.selfcal_fd_bins, 0);
         for (int bin = 0; bin < cfg.selfcal_fd_bins; ++bin)
             cells_[component].emplace_back(new bcg::PairStore(
                 scratch.path("selfcal_" + std::to_string(component) + "_" + std::to_string(bin) + ".bin"),
-                1024*1024, bytes, 1, 1, true));
+                1024*1024, bytes, 1, 1, cfg.selfcal_weight == "row"));
     }
 }
 
 // ==========================================
 // Function: SelfCalibration::append
-// Method: Accept each matched raw measurement row once, without lens multiplicity or rotation.
+// Method: Accept each matched raw measurement row once, using its aggregated real-pair weight.
 // ==========================================
-void SelfCalibration::append(const bcg::Source &source) {
+void SelfCalibration::append(const bcg::Source &source, double weight) {
+    if (!(std::isfinite(weight) && weight > 0)) throw std::runtime_error("Invalid self-calibration weight");
     if (local_selected_ == std::numeric_limits<std::int64_t>::max())
         throw std::runtime_error("Self-calibration source count exceeds int64");
     ++local_selected_;
@@ -112,16 +115,18 @@ void SelfCalibration::append(const bcg::Source &source) {
         const auto bin = static_cast<std::size_t>(std::upper_bound(edges_.begin(), edges_.end(), field)-edges_.begin()-1);
         const double g = component ? source.g2 : source.g1;
         const double response = component ? source.de+source.h1 : source.de-source.h1;
-        cells_[component][bin]->append({g, 0, response, 0, 0}, 1, 0);
-        field_sum_[component][bin] += field;
+        // Weighted cells use the full spool format and store the FD weight in unused gx.
+        cells_[component][bin]->append({g, weight, response, 0, 0}, 1, 0);
+        field_sum_[component][bin] += weight*field;
+        weight_sum_[component][bin] += weight;
     }
 }
 
 // ==========================================
 // Function: SelfCalibration::finish
-// Method: Save the Cartesian all-R bin measurements before fitting and validating both lines.
+// Method: Fit both Cartesian components and publish the points and fit status before checking gains.
 // ==========================================
-bcg::ShearCalibration SelfCalibration::finish(MPI_Comm comm) {
+bcg::ShearCalibration SelfCalibration::finish(MPI_Comm comm, std::array<FdLineFit, 2> &fits) {
     int rank = 0; MPI_Comm_rank(comm, &rank);
     MPI_Allreduce(&local_selected_, &total_selected_, 1, MPI_INT64_T, MPI_SUM, comm);
     if (!total_selected_) throw std::runtime_error("Self-calibration has no selected all-R source rows");
@@ -134,11 +139,13 @@ bcg::ShearCalibration SelfCalibration::finish(MPI_Comm comm) {
             MPI_Allreduce(&cell.count, &point.count, 1, MPI_INT64_T, MPI_SUM, comm);
             double sum = 0;
             MPI_Allreduce(&field_sum_[component][bin], &sum, 1, MPI_DOUBLE, MPI_SUM, comm);
-            if (point.count) point.field = sum/point.count;
+            double weight = 0;
+            MPI_Allreduce(&weight_sum_[component][bin], &weight, 1, MPI_DOUBLE, MPI_SUM, comm);
+            if (point.count) point.field = sum/weight;
             if (point.count >= cfg_.selfcal_min_count) {
                 cell.prepare_scan(cfg_.memory_bytes()/4);
                 const auto fit = selfcal_fd_pdf(cell, cfg_.selfcal_pdf_bins, cfg_.selfcal_min_count,
-                    cfg_.selfcal_search_scale, scratch_, cfg_.memory_bytes()/8, comm);
+                    cfg_.selfcal_search_scale, scratch_, cfg_.memory_bytes()/8, comm, cfg_.selfcal_weight == "beta-sum");
                 point.status = fit.valid ? 0 : 2;
                 if (fit.valid) { point.value = fit.value; point.sigma = fit.sigma; }
             }
@@ -149,9 +156,37 @@ bcg::ShearCalibration SelfCalibration::finish(MPI_Comm comm) {
     }
     std::array<double, 4> coefficients{};
     if (!rank) {
-        write_fd_points(cfg_.fd_points_output, edges_, points, total_selected_);
-        std::cout << "Saved FD calibration points: " << cfg_.fd_points_output << std::endl;
-        const std::array<FdLineFit, 2> fits{fit_selfcal_line(points[0]), fit_selfcal_line(points[1])};
+        std::ostringstream summary;
+        summary << std::setprecision(std::numeric_limits<double>::max_digits10)
+                << "# fd_calibration weight=" << cfg_.selfcal_weight << " gf_min=" << edges_.front()
+                << " gf_max=" << edges_.back() << " n_bins=" << cfg_.selfcal_fd_bins << '\n';
+        std::string failure;
+        for (std::size_t i = 0; i < fits.size(); ++i) {
+            std::int64_t rows = 0;
+            int valid = 0;
+            for (const auto &p : points[i]) {
+                rows += p.count;
+                valid += p.status == 0;
+            }
+            summary << "# fd_fit component=" << i+1 << " n_sources=" << rows << " n_valid=" << valid;
+            try {
+                const auto &f = fits[i] = fit_selfcal_line(points[i]);
+                const int dof = f.count-2;
+                summary << " status=" << (f.m > -1 ? "ok" : "invalid_gain")
+                        << " m=" << f.m << " sigma_m=" << f.sigma_m << " c=" << f.c
+                        << " sigma_c=" << f.sigma_c << " cov_mc=" << f.covariance
+                        << " chi2=" << f.chi2 << " dof=" << dof;
+                if (dof > 0) summary << " reduced_chi2=" << f.chi2/dof;
+            } catch (const std::runtime_error &error) {
+                if (failure.empty()) failure = error.what();
+                summary << " status=failed reason=" << std::quoted(error.what());
+            }
+            summary << '\n';
+        }
+        // Keep the original bin rows even if either regression fails or a gain is rejected.
+        write_fd_points(cfg_.fd_points_output, edges_, points, total_selected_, summary.str());
+        std::cout << "Saved FD calibration points: " << cfg_.fd_points_output << '\n' << summary.str() << std::flush;
+        if (!failure.empty()) throw std::runtime_error(failure);
         bcg::ShearCalibration fitted{fits[0].m, fits[1].m, fits[0].c, fits[1].c};
         fitted.validate();
         coefficients = {fitted.m1, fitted.m2, fitted.c1, fitted.c2};

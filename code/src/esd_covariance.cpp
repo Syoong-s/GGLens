@@ -66,41 +66,96 @@ double dot_product(const std::vector<double> &a, const std::vector<double> &b) {
 } // namespace
 
 // ==========================================
-// Function: jackknife_covariance
-// Method: Form the covariance as a Gram matrix in shared sky-region coordinates.
+// Each side uses its own deleted-pair fractions. An empty cell is a zero
+// contribution, not a failed solve. Mask failed active cells on BOTH sides.
 // ==========================================
+namespace {
+double kish(const Result &bin, const std::vector<bool> &skip, int &active) {
+    double sum = 0, squares = 0;
+    for (std::size_t r = 0; r < skip.size(); ++r) {
+        if (skip[r]) continue;
+        const double n = bin.removed_pairs[r];
+        active += n > 0;
+        sum += n;
+        squares += n*n;
+    }
+    return squares > 0 ? sum*sum/squares : 0;
+}
+
+JackknifeContributions difference(const Result &lens, const Result *random, bool matched,
+        bool separate, bool cross, JackknifeWeight weight, int max_failed, Coverage &counts) {
+    const auto full = [cross](const Result &s) { return cross ? s.cross : s.measured; };
+    const auto replicas = [cross](const Result &s) -> const auto & {
+        return cross ? s.cross_replicas : s.tangential_replicas;
+    };
+    auto l = replicas(lens);
+    const bool split = random && matched && separate && weight == JackknifeWeight::pair;
+    const auto k = l.size();
+    auto q = matched ? replicas(*random) : std::vector<double>{};
+    std::vector<bool> skip(k);
+    JackknifeContributions result;
+    for (std::size_t r = 0; r < k; ++r) {
+        if (split) {
+            skip[r] = (lens.removed_pairs[r] && !std::isfinite(l[r])) ||
+                      (random->removed_pairs[r] && !std::isfinite(q[r]));
+            if (skip[r]) l[r] = q[r] = std::numeric_limits<double>::quiet_NaN();
+        } else {
+            if (random) l[r] -= matched ? q[r] : full(*random);
+            skip[r] = (weight == JackknifeWeight::equal || lens.removed_pairs[r]) && !std::isfinite(l[r]);
+        }
+        if (skip[r]) result.failed_regions.push_back(static_cast<int>(r));
+        else if (matched && lens.removed_pairs[r] && random->removed_pairs[r]) ++counts.shared;
+    }
+    counts.regions = static_cast<int>(k - result.failed_regions.size());
+    counts.kish = kish(lens, skip, counts.active);
+    if (matched) counts.random_kish = kish(*random, skip, counts.random_active);
+    if (static_cast<int>(result.failed_regions.size()) > max_failed) return result;
+    const auto base = split || !random ? full(lens) : full(lens)-full(*random);
+    auto u = jackknife_contributions(base, l, lens, weight, max_failed).values;
+    if (split && !u.empty()) {
+        const auto v = jackknife_contributions(full(*random), q, *random, weight, max_failed).values;
+        if (v.empty()) return result;
+        for (std::size_t r = 0; r < k; ++r) u[r] -= v[r];
+    }
+    result.values = std::move(u);
+    return result;
+}
+} // namespace
+
 Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight,
-                               int max_failed, bool diagonal_only) {
+        int max_failed, const std::vector<Result> &random, bool matched, bool separate) {
     const auto n = results.size();
     const auto nan = std::numeric_limits<double>::quiet_NaN();
-    Covariance cov;
-    cov.matrix.assign(n*n, nan);
-    cov.failed_regions.resize(n);
-    std::vector<std::vector<double>> contributions(n);
-    for (std::size_t i = 0; i < n; ++i) {
-        auto &r = results[i];
+    if ((!random.empty() && random.size() != n) || (matched && random.empty()))
+        throw std::runtime_error("Inconsistent random catalog dimensions");
+    const auto check = [regions](const Result &bin) {
         const auto k = static_cast<std::size_t>(regions);
-        if (r.tangential_replicas.size() != k || r.cross_replicas.size() != k || r.removed_pairs.size() != k)
+        if (bin.tangential_replicas.size()!=k || bin.cross_replicas.size()!=k || bin.removed_pairs.size()!=k)
             throw std::runtime_error("Inconsistent jackknife region count");
-        auto tangential = jackknife_contributions(r.measured, r.tangential_replicas, r, weight, max_failed);
-        cov.failed_regions[i] = std::move(tangential.failed_regions);
-        contributions[i] = std::move(tangential.values);
-        const auto cross = jackknife_contributions(r.cross, r.cross_replicas, r, weight, max_failed).values;
-        r.cross_sigma = cross.empty() ? nan : std::sqrt(dot_product(cross, cross));
-        r.sigma = nan;
-        if (contributions[i].empty()) continue;
-        const double variance = dot_product(contributions[i], contributions[i]);
-        r.sigma = std::sqrt(variance);
-        cov.matrix[i*n+i] = variance;
-        if (!(variance > 0 && std::isfinite(variance))) continue;
-        // Zero-pair regions affect the Kish diagnostic but do not count as failed replicas.
-        const int retained = regions - static_cast<int>(cov.failed_regions[i].size());
-        cov.min_valid_regions = cov.fit_bins.empty() ? retained : std::min(cov.min_valid_regions, retained);
-        if (!diagonal_only) {
-            for (int j : cov.fit_bins)
-                cov.matrix[i*n+j] = cov.matrix[j*n+i] = dot_product(contributions[i], contributions[j]);
+    };
+    Covariance cov;
+    cov.failed_regions.resize(n);
+    for (int c = 0; c < 2; ++c) {
+        auto &matrix = c ? cov.cross_matrix : cov.matrix;
+        matrix.assign(n*n,nan);
+        cov.coverage[c].resize(n);
+        std::vector<std::vector<double>> rows(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            auto &bin = results[i];
+            check(bin);
+            if (matched) check(random[i]);
+            auto row = difference(bin, random.empty() ? nullptr : &random[i], matched, separate,
+                                  c, weight, max_failed, cov.coverage[c][i]);
+            if (!c) cov.failed_regions[i] = std::move(row.failed_regions);
+            auto &sigma = c ? bin.cross_sigma : bin.sigma;
+            sigma = nan;
+            if (row.values.empty()) continue;
+            rows[i] = std::move(row.values);
+            for (std::size_t j = 0; j <= i; ++j)
+                if (!rows[j].empty()) matrix[i*n+j] = matrix[j*n+i] = dot_product(rows[i], rows[j]);
+            sigma = std::sqrt(matrix[i*n+i]);
+            if (!c && sigma > 0 && std::isfinite(sigma)) cov.fit_bins.push_back(static_cast<int>(i));
         }
-        cov.fit_bins.push_back(static_cast<int>(i));
     }
     return cov;
 }

@@ -94,7 +94,7 @@ def load_measurement(path, with_response=False, with_random=False):
     data = path.read_bytes()
     header = struct.Struct("<8s4I8d3q3I5d")
     (magic, version, center, n, regions, z, stellar_mass, *fields) = header.unpack_from(data)
-    assert magic == b"FQESDMEA" and version in (3, 4, 5) and center == 0
+    assert magic == b"FQESDMEA" and version in (3, 4, 5, 6, 7) and center == 0
     weight, = struct.unpack_from("<I", data, header.size)
     assert weight in (0, 1)
     groups = np.frombuffer(data, dtype="<u4", count=regions, offset=header.size + 4)
@@ -127,6 +127,14 @@ def load_measurement(path, with_response=False, with_random=False):
                 assert values[1] == values[0]**2
         response.append(dict(status=status, constant_beta=bool(constant), pilot_count=pilot_count,
                              bandwidths=bandwidths, replicas=coefficients, **dict(zip(names, values))))
+    if version >= 6:
+        mode, pixel_scale = struct.unpack_from("<Id", data, offset)
+        offset += 12
+        if version == 7:
+            offset += 2*struct.calcsize("<4dI")
+        if mode & 3:
+            offset += 8*regions + 22*8
+        version = (3, 4, 5)[mode & 3]
     random_data = None
     if version in (4, 5):
         random_regions = regions if version == 4 else 0
@@ -205,6 +213,8 @@ cut-source = [`ext-zp`, 0, 5]
     assert measurement_path(root / "single").read_bytes() == measurement_path(root / "triple").read_bytes()
     catalog = direct.replace("[measurement]", "[measurement]\ncenter = group")
     run("group", common + "group\n" + catalog + FIT_SETTINGS)
+    data = np.genfromtxt(root / "group/measurement/sample_lens_bins.dat", names=True)
+    assert np.isnan(data["mean_stellar_mass"]).all() and np.isnan(data["pair_mean_stellar_mass"]).all()
     table = (root / "group/sample.dat").read_text()
     assert "# center=group " in table and "mean_Mstar_Msun_over_h=0.000" in table
 
@@ -225,6 +235,9 @@ def check_streamed_pairs(root, run):
     assert snapshots[0].read_bytes() == snapshots[1].read_bytes()
     _, _, _, _, _, rows, replicas, _ = load_measurement(snapshots[0])
     assert rows["count"][0] == 16 * 6 * 96 * copies
+    for snapshot in snapshots:
+        data = np.genfromtxt(snapshot.with_name("sample_lens_bins.dat"), names=True)
+        assert data["n_lens"] == 16 * copies and data["n_pair"] == rows["count"][0]
     assert np.isfinite(replicas).all()
 
 
@@ -264,6 +277,13 @@ def check_sparse_lens(root, run):
     assert np.count_nonzero(removed[2]) == 1 and np.isnan(replicas[:, 2]).all()
     stats = np.genfromtxt(snapshot.with_name("group_info.dat"), names=True)
     masses = 10**log_masses
+    data = np.genfromtxt(snapshot.with_name("sample_lens_bins.dat"), names=True)
+    np.testing.assert_array_equal(data["n_pair"], bins["count"])
+    assert data["n_lens"][0] == 15 and data["n_lens"][2] == 1
+    assert data["active_reg"][2] == data["neff"][2] == 1
+    np.testing.assert_allclose(data["mean_halo_mass"][[0,2]], [masses[1:].mean(), masses[0]])
+    np.testing.assert_allclose(data["mean_log10_halo_mass"][0], log_masses[1:].mean())
+    np.testing.assert_allclose(data["pair_mean_halo_mass"][0], (96*masses[1:].sum()+masses[1])/(96*15+1))
     assert stats["n_groups"] == len(masses)
     np.testing.assert_allclose(stats["mean_halo_mass_msun_over_h"], masses.mean(), rtol=1.e-14)
     np.testing.assert_allclose(stats["std_halo_mass_msun_over_h"], masses.std(), rtol=1.e-14)
@@ -346,6 +366,9 @@ cut-zp-err = [`ext-zp-err`, 0.025, 0.25]
             return fields[6], rows["count"].sum()
 
     assert measure("photometry", settings, 2) == (2 * repeats * 6, 2 * repeats * 3)
+    measure("photometry-scale", settings + "pixel-scale = 0.168\n", 2)
+    assert measurement_path(root / "photometry-scale").read_bytes() == measurement_path(root / "photometry").read_bytes()
+    measure("photometry-scale-bad", settings + "pixel-scale = 0\n", 2, error="pixel-scale")
     measure("photometry-mapped-text", settings.replace("ext-mag-unused =", "ext-mag-unused = `unused`"), 2,
             error="Invalid numeric shear value")
     no_mag_errors = settings.replace("cut-mag-err-g = [`ext-mag-err-g`, 0.01, 0.05]", "cut-mag-err-g = null").replace(
@@ -411,7 +434,9 @@ def check_search_scale_routing(root, run, settings, snapshot, expected_counts):
     fd_settings = settings.replace("[calibration]\n", "[calibration]\nselfcal-search-scale = 1e-100\n")
     run("small-fd-scale", "[run]\nstage = measure\noutput-dir = small-fd-scale\noutput = sample.dat\n"
         + fd_settings, error="Self-calibration has no valid FD points")
-    points = np.genfromtxt(measurement_path(root / "small-fd-scale").with_name(points_name), names=True)
+    failed = measurement_path(root / "small-fd-scale").with_name(points_name)
+    assert failed.read_text().count('status=failed reason="Self-calibration has no valid FD points"') == 2
+    points = np.genfromtxt(failed, names=True)
     np.testing.assert_array_equal(points["n_sources"], expected_counts)
     np.testing.assert_array_equal(points["status"], np.where(expected_counts >= 6, 2, 1))
 
@@ -474,6 +499,14 @@ def check_fd_points(root, run):
             groups, _, _, _, _, rows, _, _ = load_measurement(snapshot)
             assert groups.sum() == 2 * len(lens_ras)
             assert rows["count"].sum() == 2 * counts.sum() and rows["count"][2] > 0
+            # Every source has the same two lenses and z. Constant weights must cancel.
+            run("fd-beta", "[run]\nstage = measure\noutput-dir = fd-beta\noutput = sample.dat\n"
+                + settings + "selfcal-weight = beta-sum\n")
+            weighted = measurement_path(root / "fd-beta")
+            assert struct.unpack_from("<I", weighted.read_bytes(), 8)[0] == 7
+            beta = np.genfromtxt(weighted.with_name("sample_fd_points.dat"), names=True)
+            for key in ("n_sources", "status", "gf_mean", "shear", "sigma"):
+                np.testing.assert_allclose(points[key], beta[key], rtol=1e-8, atol=1e-12)
             check_search_scale_routing(root, run, settings, snapshot, expected_counts)
 
 
@@ -483,10 +516,16 @@ def check_fd_pull(root, run):
     original_points = points.read_bytes()
     settings = ("[run]\noutput-dir = fd refit\noutput = refitted.dat\n"
                 "[calibration]\nself-calibrate = false\n" + FIT_SETTINGS)
-    run("fd-fit", settings + f"input = {source}\n", "--stage", "fit")
+    run("fd-fit", settings + f"input = {source}\nradius-min = .4\nradius-max =\n", "--stage", "fit")
     output = root / "fd refit" / "refitted_fd.png"
     assert not output.exists()
-    run("fd-pull", settings, "--stage", "pull")
+    run("fd-pull", settings + "radius-max = 1.6\n", "--stage", "pull")
+    table = output.with_name("refitted.dat")
+    assert np.loadtxt(table).shape == (7, 8)
+    assert "bins=2,3,4,5,6,7\n" in table.read_text()
+    chain, _ = load_fit(output.parent / "fit" / "refitted")
+    assert chain.metadata["radius_selection"]["bins"] == list(range(2, 8))
+    assert chain.metadata["hartlap"]["n_bins"] == 6
     assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert points.read_bytes() == original_points
     output.unlink()
@@ -625,12 +664,12 @@ def check_random_subtraction(root, run, measurement):
     default_snapshot = full_path.read_bytes()
     run("random-explicit", measure + "jackknife = true\n", "--stage", "measure")
     assert full_path.read_bytes() == default_snapshot
-    assert struct.unpack_from("<I", default_snapshot, 8)[0] == 4
+    assert struct.unpack_from("<I", default_snapshot, 8)[0] == 6
     fixed_settings = measure.replace("output-dir = random", "output-dir = fixed") + "jackknife = false\n"
     log = run("random-fixed", fixed_settings, "--stage", "measure")
     assert "Random jackknife: fixed full random ESD" in log
     fixed_path = measurement_path(root / "fixed")
-    assert struct.unpack_from("<I", fixed_path.read_bytes(), 8)[0] == 5
+    assert struct.unpack_from("<I", fixed_path.read_bytes(), 8)[0] == 6
     random_path.unlink()  # Fit and pull must recover the selected mode without a catalog or INI override.
 
     for name in ("random", "fixed"):
@@ -660,7 +699,7 @@ def check_random_subtraction(root, run, measurement):
         settings = run_settings.replace("output-dir = random", f"output-dir = {name}")
         for mode in (("pair", "equal") if name == "fixed" else ("pair",)):
             fit = settings + f"[measurement]\njackknife-weight = {mode}\n" + FIT_SETTINGS
-            run(f"{name}-{mode}-fit", fit, "--stage", "fit")
+            run(f"{name}-{mode}-fit", fit + "random-covariance = legacy\n", "--stage", "fit")
             run(f"{name}-{mode}-pull", settings + FIT_SETTINGS, "--stage", "pull")
             table = np.loadtxt(directory / "sample.dat")
             np.testing.assert_array_equal(table[:, 4], corrected["tangential"])
@@ -779,7 +818,9 @@ def main():
         assert "Measuring bin" in measured and "CAMB" not in measured
         measure_dir = root / "measure only"
         snapshot = measurement_path(measure_dir)
-        assert {p.name for p in snapshot.parent.iterdir()} == {"sample_measurement.bin", "group_info.dat"}
+        assert {p.name for p in snapshot.parent.iterdir()} == {
+            "sample_measurement.bin", "group_info.dat", "sample_lens_bins.dat", "sample_jackknife_regions.dat"
+        }
         assert not any(p.is_file() for p in measure_dir.iterdir())
         saved_snapshot = snapshot.read_bytes()
         assert saved_snapshot == measurement_path(combined).read_bytes()
