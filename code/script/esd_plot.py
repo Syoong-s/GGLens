@@ -231,7 +231,7 @@ def open_saved_fit(archive):
 # ==========================================
 def publish_saved_fit(saved, paths, radii, measured, covariance, context, table):
     from esd_archive import lock_directory
-    from esd_profiles import plot_profiles, split_one_halo
+    from esd_profiles import PhotozProjection, plot_profiles, split_one_halo
 
     radii = np.asarray(radii)
     measured = np.asarray(measured)
@@ -247,7 +247,9 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
     chi2, dof = stats.get("chi2_map", -2 * best[-1]), len(radii) - 5
     settings = chain.metadata.get("systematics", {})
     profiles = plot_profiles(draws, radii, context["stellar_mass"])
-    profiles = split_one_halo(profiles, best, context["omega_m"])
+    projection = (PhotozProjection(radii, draws.photoz, profiles.radius)
+                  if draws.photoz is not None else None)
+    profiles = split_one_halo(profiles, best, context["omega_m"], projection)
     title = context["title"] or chain.title or f'{context["center"].upper()}-centered group lensing'
 
     destinations = {name: Path(path) for name, path in paths.items()}
@@ -266,6 +268,8 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
         annotation += (f"# fit_radius_min={selection['requested_min']} fit_radius_max={selection['requested_max']} "
                        f"actual_min={selection['actual_min']:.17g} actual_max={selection['actual_max']:.17g} "
                        f"unit=comoving_Mpc_over_h bins={','.join(map(str, selection['bins']))}\n")
+        if projection is not None:
+            annotation += "# fit_photoz=rake-qbeta-v1 model_projection=true raw_ESD_unchanged=true\n"
         hartlap = chain.metadata.get("hartlap", {})
         annotation += (f"# fit_hartlap={str(hartlap.get('enabled', False)).lower()} "
                        f"factor={hartlap.get('factor', 1.0):.17g} "

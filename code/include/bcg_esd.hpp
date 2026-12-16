@@ -1,5 +1,6 @@
 #pragma once
 #include "bcg_catalog.hpp"
+#include "bcg_photoz.hpp"
 #include "esd_defaults.hpp"
 #include "bcg_jackknife.hpp"
 #include "bcg_reduced_shear.hpp"
@@ -87,6 +88,7 @@ struct Config {
     bcg::LensColumns lens_columns = defaults::lens_columns;
     bcg::GroupFileColumns group_file_columns;
     RandomCatalog random_catalog;
+    PhotozConfig photoz;
     bcg::ShearColumns shear_columns; // int-* and ext-* mappings in the combined catalog.
     bcg::Cuts cuts;
     bcg::ShearCalibration calibration = defaults::calibration;
@@ -169,6 +171,7 @@ struct FitInput {
     std::vector<double> reduced_shear_response; // Per fitted bin: L1, L2, beta_max.
     // Per fitted bin: Var(L1), Cov(L1,L2), Var(L2), conditional on full-fit edges/bandwidth.
     std::vector<double> reduced_shear_noise;
+    std::vector<double> photoz_kernel;
     std::uint64_t measurement_id = 0;
     std::string measurement_path;
     JackknifeWeight weight = JackknifeWeight::pair;
@@ -187,6 +190,7 @@ struct FitInput {
     std::optional<double> pair_min_neff;
 };
 struct Measurement {
+    PhotozResult photoz;
     FitInput::Metadata metadata;
     std::vector<Result> bins;
     std::vector<Result> random_bins;
@@ -237,6 +241,7 @@ struct LensBin {
     LensMoments unique, pairs;
 };
 struct PairSpools {
+    PhotozResult photoz;
     std::vector<std::unique_ptr<bcg::PairStore>> real, random;
     std::vector<LensBin> lens_bins;
     std::array<FdLineFit, 2> fd_fits{};

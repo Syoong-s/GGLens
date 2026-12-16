@@ -321,6 +321,23 @@ FitInput load_fit_input(const Config &cfg) {
         std::cout << "Warning: min Kish N_eff is below 70% of valid Jackknife regions. "
                      "Check pair concentration and empty regions before interpreting the precision." << std::endl;
     if (cfg.stage == Stage::diagnose) return input;
+    if (cfg.photoz.enabled && cfg.photoz.mode=="apply") {
+        if (measurement.photoz.bins.empty())
+            throw std::runtime_error("Missing photo-z kernel. Rerun measure with photoz_calibration.enabled=true");
+        if (!measurement.photoz.verified || cfg.photoz.selection=="biased")
+            throw std::runtime_error("Photo-z selection risk. Verify spectroscopic selection before remeasurement");
+        for (int i:input.bins) {
+            const auto &v=measurement.photoz.bins.at(i);
+            if (!v.passes(cfg.photoz))
+                throw std::runtime_error("Insufficient photo-z support or effective counts in fitted bin "+
+                                         std::to_string(i+1)+". Inspect photoz_coverage.dat");
+            input.photoz_kernel.insert(input.photoz_kernel.end(),v.scales.begin(),v.scales.end());
+            input.photoz_kernel.insert(input.photoz_kernel.end(),v.weights.begin(),v.weights.end());
+        }
+        std::cout<<"Photo-z forward projection enabled for "<<input.bins.size()<<" bins"<<std::endl;
+    } else if (!measurement.photoz.bins.empty()) {
+        std::cout<<"Photo-z kernel available for diagnostics only, fitting without projection"<<std::endl;
+    }
     input.reduced_shear_order = cfg.reduced_shear_order;
     input.reduced_shear_max_kappa = cfg.reduced_shear_max_kappa;
     input.reduced_shear_max_tail = cfg.reduced_shear_max_tail;

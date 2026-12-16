@@ -61,6 +61,7 @@ std::vector<Lens> select_dr9_groups(const CatalogTriple &triple, const GroupColu
         }
         if (lens.id <= 0) throw std::runtime_error("Invalid selected Group ID in " + triple.group);
         lens.catalog_id = triple.id;
+        if (columns.richness) lens.richness = read_value(columns.richness);
         if (columns.direct) {
             const auto &d = *columns.direct;
             lens.ra = read_value(d.ra);

@@ -127,6 +127,9 @@ PairSpools build_pair_spools(
                                                            io_bytes, cfg.self_calibrate, cosmo);
     const auto bin_write_bytes = std::min(io_bytes / 4, budget / 8 / n_spools);
     PairSpools spools;
+    std::unique_ptr<PhotozCollector> photoz;
+    std::vector<PhotozIndex> photoz_sources;
+    if (cfg.photoz.enabled) photoz=std::make_unique<PhotozCollector>(cfg,lenses,comm);
     spools.lens_bins.resize(cfg.n_r_bins);
     for (int i = 0; i < cfg.n_r_bins; ++i) {
         spools.real.emplace_back(new bcg::PairStore(scratch.path("pairs_" + std::to_string(i) + ".bin"),
@@ -187,6 +190,12 @@ PairSpools build_pair_spools(
                 const auto bin = static_cast<std::size_t>(it - edges.begin() - 1);
                 const auto lens_index = static_cast<std::int32_t>(li);
                 if (is_real) {
+                    if (photoz) {
+                        const double beta=bcg::Cosmology::beta(geo.z,s.zp,geo.chi,s.chi);
+                        const auto phi=bcg::source_bearing(s.xyz,l,xy,cz);
+                        const auto pair=bcg::project_pair({s.g1,s.g2,s.de,s.h1,s.h2},phi,beta,lens_index);
+                        photoz->pair(bin,lens_index,photoz_sources[idx],pair.det);
+                    }
                     if (multiplicity[bin]++ == 0) touched.push_back(bin);
                     // Same source-local basis as source_bearing. Avoid another atan2 and sin/cos per pair.
                     const double north = (s.xyz[0]*s.xyz[0]+s.xyz[1]*s.xyz[1])*l[2] - s.xyz[2]*xy;
@@ -231,12 +240,14 @@ PairSpools build_pair_spools(
             matched->finish_block(chunk.size());
         }
         chunk.clear();
+        photoz_sources.clear();
     };
     const auto accept = [&](bcg::Source source) {
         if (!selfcal) cfg.calibration.apply(source);
         source.chi = cosmo.chi(source.zp);
         const auto xyz = bcg::sky_xyz(source.ra, source.dec);
         std::copy(xyz.begin(), xyz.end(), source.xyz);
+        if (photoz) photoz_sources.push_back(photoz->source(source));
         chunk.push_back(source); ++local_sources;
         if (chunk.size() == capacity) pair_chunk();
     };
@@ -286,6 +297,7 @@ PairSpools build_pair_spools(
         if (!rank) std::cout << "Random lens-source pairs: " << pair_totals[1] << std::endl;
         if (!pair_totals[1]) throw std::runtime_error("No random lens-source pairs");
     }
+    if (photoz) spools.photoz=photoz->finish(comm);
     return spools;
 }
 } // namespace bcg_esd

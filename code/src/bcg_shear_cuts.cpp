@@ -40,7 +40,7 @@ bool select_shear_row(const ShearRow &row, const Cuts &cuts, Source &source, Bar
         }
     }
     source = Source({ra, dec, zp, v[Field::g1], v[Field::g2], v[Field::de],
-                     v[Field::h1], v[Field::h2], gf1, gf2, v[Field::zp_err]});
+                     v[Field::h1], v[Field::h2], gf1, gf2, v[Field::zp_err], v[Field::mag_i], v[Field::color]});
     return true;
 }
 

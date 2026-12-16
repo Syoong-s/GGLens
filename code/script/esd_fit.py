@@ -11,7 +11,7 @@ from esd_nfw import OffsetNfw, RHO_CRITICAL, halo_radius, nfw_esd, nfw_scales
 from esd_two_halo import TwoHalo, nonlinear_correlation
 from esd_reduced_shear import ReducedShearProfile
 from esd_archive import PARAMETERS, save_fit
-from esd_profiles import evaluate_profile_draws, stellar_profile
+from esd_profiles import PhotozProjection, evaluate_profile_draws, stellar_profile
 
 LOWER = np.array([12.0, 1.0, 0.0, 0.0, 0.3])
 UPPER = np.array([16.0, 20.0, 1.0, 1.0, 10.0])
@@ -142,7 +142,16 @@ class FitProblem:
             self.response_noise = np.asarray(response_noise, dtype=float).reshape((len(self.r), 3))
             if not np.all(np.isfinite(self.response)) or np.any(self.response[:, 2] <= 0):
                 raise ValueError("Missing or invalid PDF-SYM reduced-shear response; remeasure the catalog")
-        self.model = HaloModel(self.r, stellar_mass, omega_m, correlation, bool(reduced_shear_order))
+        self.photoz = options.get("photoz_kernel")
+        self.projection = None
+        domain = self.r
+        if self.photoz is not None:
+            self.projection = PhotozProjection(self.r, self.photoz)
+            self.settings.update(photoz_kernel=self.photoz, photoz_method="rake-qbeta-v1")
+            domain = np.r_[domain, self.projection.radius]
+        self.model = HaloModel(domain, stellar_mass, omega_m, correlation, bool(reduced_shear_order))
+        if self.projection is not None:
+            self.projected_halo = TwoHalo(self.projection.radius, correlation, self.model.mean_density)
         self.two_halo = TwoHalo(self.r, correlation, self.model.mean_density)
 
     def response_at(self, radius):
@@ -152,10 +161,24 @@ class FitProblem:
         return np.column_stack([np.interp(np.log(radius), np.log(self.r), column)
                                 for column in self.response.T])
 
-    def prediction(self, theta, radius=None, two_halo=None):
+    def prediction(self, theta, radius=None, two_halo=None, projection=None):
         radius = self.r if radius is None else radius
-        two_halo = self.two_halo if two_halo is None else two_halo
-        return self.model.prediction(theta, radius, two_halo, self.response_at(radius), self.reduced_shear_order)
+        response = self.response_at(radius)
+        if self.projection is None:
+            return self.model.prediction(theta, radius, self.two_halo if two_halo is None else two_halo,
+                                         response, self.reduced_shear_order)
+        if projection is None:
+            if np.array_equal(radius, self.r):
+                projection, two_halo = self.projection, self.projected_halo
+            else:
+                projection = PhotozProjection(self.r, self.photoz, radius)
+                two_halo = TwoHalo(projection.radius, self.model.correlation, self.model.mean_density)
+        if response is not None:
+            response = response[projection.rows]
+        result = self.model.prediction(theta, projection.radius, two_halo, response, self.reduced_shear_order)
+        # Domain limits must hold on every contributing node, even at small weight.
+        return {key: (projection.maximum(value) if key in ("tail", "kappa")
+                      else projection.project(value)) for key, value in result.items()}
 
     def log_prior(self, theta):
         return sum((prior(theta) for prior in self.priors), np.zeros(len(theta)))
@@ -245,12 +268,18 @@ def reduced_shear_diagnostics(problem, posterior, best_index):
     mass = 10.0**log_mass
     r180 = problem.model.halo_radius(mass)
     rs, normalization = nfw_scales(mass, c, r180)
-    stellar, one, two = problem.model.components(best, problem.r, problem.two_halo)
+    radius, two_halo = problem.r, problem.two_halo
     domain_beta = np.nextafter(problem.response[:, 2].astype(np.float32), np.float32(np.inf)).astype(float)
+    if problem.projection is not None:
+        radius, two_halo = problem.projection.radius, problem.projected_halo
+        domain_beta = domain_beta[problem.projection.rows]
+    stellar, one, two = problem.model.components(best, radius, two_halo)
     physical = problem.model.reduced_shear.diagnostics(
-        problem.r/rs, eta*c, normalization, fcen, one,
-        bias*problem.two_halo.surface(r180), stellar+two, domain_beta)
+        radius/rs, eta*c, normalization, fcen, one,
+        bias*two_halo.surface(r180), stellar+two, domain_beta)
     third_scale = np.abs(physical["third_physical_moment"])*domain_beta**3
+    if problem.projection is not None:
+        third_scale = problem.projection.project(third_scale)
     correction = prediction["correction"]
     domain_fraction = np.mean((max_kappa > .9*problem.max_kappa) | (max_tail > .9*problem.max_tail))
     warnings = []

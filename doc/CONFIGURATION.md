@@ -42,6 +42,10 @@ Each ESD search starts at \(s_{\rm mean}\pm k\,w_{\rm seed}\), where \(s_{\rm me
 
 Use matching cosmology settings when comparing samples. The defaults are `omega-m` at `0.315`, `h` at `0.674`, `sigma8` at `0.811`, `omega-b-h2` at `0.02237`, `spectral-index` at `0.965`, and `neutrino-mass` at `0.06` eV. The program generates its fit inputs from these settings.
 
+## Photometric redshift calibration
+
+The optional [dual redshift calibration](PHOTOZ.md) uses `[photoz_calibration]`, `[photoz_lens_columns]` and `[photoz_source_columns]`. It defaults to disabled. With the module enabled, specify `group_columns.richness` for lists or `grp-richness` for a single file, and map `ext-zp-err`, `ext-mag-i` and `ext-color` on the science sources.
+
 ## Random lens catalog
 
 Set `enabled = true` in `[random_catalog]` during measurement to subtract the full random tangential and cross ESD from the full lens signal. The random catalog should use the real lens sample's angular coverage and redshift distribution. The input is whitespace-delimited with optional blank lines and `#` comments. Both catalogs use the same shear cuts, calibration and radial bins.

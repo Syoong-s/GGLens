@@ -180,6 +180,7 @@ void apply_ini(Config &c, const std::string &text) {
                                  std::optional<bcg::MassFormat> *, bcg::StellarMassUnit *, bcg::GroupEntry *>;
     auto &[group, galaxy, member] = c.lens_columns;
     auto &file = c.group_file_columns;
+    auto &pz = c.photoz;
     const std::unordered_map<std::string, Setting> settings{
         {"run.stage", &c.stage},
         {"run.group-entry", &c.group_entry},
@@ -220,6 +221,27 @@ void apply_ini(Config &c, const std::string &text) {
         {"random_catalog.ra", &c.random_catalog.ra},
         {"random_catalog.dec", &c.random_catalog.dec},
         {"random_catalog.zp", &c.random_catalog.zp},
+        {"photoz_calibration.enabled", &pz.enabled},
+        {"photoz_calibration.mode", &pz.mode},
+        {"photoz_calibration.method", &pz.method},
+        {"photoz_calibration.selection", &pz.selection},
+        {"photoz_calibration.passes", &pz.passes},
+        {"photoz_calibration.min-pair-coverage", &pz.min_coverage},
+        {"photoz_calibration.min-neff-lens", &pz.min_lens},
+        {"photoz_calibration.min-neff-source", &pz.min_source},
+        {"photoz_lens_columns.path", &pz.lens.path},
+        {"photoz_lens_columns.fmt-header", &pz.lens.format.header},
+        {"photoz_lens_columns.fmt-delimiter", &pz.lens.format.delimiter},
+        {"photoz_lens_columns.z-phot-min", &pz.lens.min_z},
+        {"photoz_lens_columns.z-phot-max", &pz.lens.max_z},
+        {"photoz_source_columns.path", &pz.source.path},
+        {"photoz_source_columns.fmt-header", &pz.source.format.header},
+        {"photoz_source_columns.fmt-delimiter", &pz.source.format.delimiter},
+        {"photoz_source_columns.z-phot-min", &pz.source.min_z},
+        {"photoz_source_columns.z-phot-max", &pz.source.max_z},
+        {"photoz_source_columns.mag-min", &pz.source.min_mag},
+        {"photoz_source_columns.mag-max", &pz.source.max_mag},
+        {"group_columns.richness", &group.richness},
         {"group_columns.id", &group.id},
         {"group_columns.redshift", &group.redshift},
         {"group_columns.log-halo-mass", &group.halo_mass},
@@ -291,7 +313,8 @@ void apply_ini(Config &c, const std::string &text) {
     };
     const std::unordered_set<std::string> sections{
         "run", "measurement", "group_columns", "group_file_columns", "galaxy_columns", "member_columns",
-        "calibration", "shear_columns", "external_columns", "cut", "fit", "plots", "random_catalog"
+        "calibration", "shear_columns", "external_columns", "cut", "fit", "plots", "random_catalog",
+        "photoz_calibration", "photoz_lens_columns", "photoz_source_columns"
     };
     std::unordered_set<std::string> seen;
     std::istringstream input(text);
@@ -321,6 +344,21 @@ void apply_ini(Config &c, const std::string &text) {
                     name.back() == '-' || name.find("--") != std::string::npos))
             throw error("Use lowercase letters, digits and single hyphens in " + key);
         const bool expression = section == "cut" && name.size() > 4 && name.compare(0, 4, "cut-") == 0;
+        const bool spec_lens = section == "photoz_lens_columns";
+        const bool spec_source = section == "photoz_source_columns";
+        if ((spec_lens || spec_source) && found == settings.end()) {
+            const bool common = name == "ra" || name == "dec" || name == "z-phot" || name == "z-spec" ||
+                                name == "id" || name == "weight";
+            if (!common && !(spec_lens ? (name == "log-mh" || name == "richness")
+                                      : (name == "mag" || name == "color" || name == "z-phot-err")))
+                throw error("Unknown setting " + key);
+            if (!seen.insert(key).second) throw error("Repeated setting " + key);
+            try {
+                (spec_lens ? pz.lens : pz.source).columns.emplace(
+                    name, parse_column_mapping(parse_ini_value(line.substr(equal + 1), false)));
+            } catch (const std::exception &e) { throw error(key + ": " + e.what()); }
+            continue;
+        }
         if (found == settings.end() && !shear && !external && !grp && !expression) throw error("Unknown setting " + key);
         if (!seen.insert(key).second) throw error("Repeated setting " + key);
         const auto value = parse_ini_value(line.substr(equal + 1), !(shear || external || grp));
@@ -519,6 +557,12 @@ void resolve_outputs(Config &c, int rank) {
     const bool measures = c.stage == Stage::all || c.stage == Stage::measure;
     const bool renders = c.stage == Stage::all || c.stage == Stage::pull;
     if (measures) {
+        if (c.photoz.enabled) {
+            const auto base = (measurement_dir / (stem + "_photoz_")).string();
+            c.photoz.coverage_path = base + "coverage.dat";
+            c.photoz.weights_path = base + "weights.dat";
+            c.photoz.kernel_path = base + "kernel.dat";
+        }
         c.group_info_output = (measurement_dir / "group_info.dat").string();
         c.lens_bins_output = (measurement_dir / (stem + "_lens_bins.dat")).string();
         c.jackknife_regions_output = (measurement_dir / (stem + "_jackknife_regions.dat")).string();
@@ -558,6 +602,13 @@ void resolve_outputs(Config &c, int rank) {
             if (c.group_entry == bcg::GroupEntry::file) require_distinct(c.group_file);
             if (!renders) require_distinct(c.output);
             require_distinct(c.cache);
+            if (c.photoz.enabled) {
+                require_distinct(c.photoz.lens.path);
+                require_distinct(c.photoz.source.path);
+                require_distinct(c.photoz.coverage_path);
+                require_distinct(c.photoz.weights_path);
+                require_distinct(c.photoz.kernel_path);
+            }
             require_distinct(c.fd_points_output);
             require_distinct(c.group_info_output);
             require_distinct(c.lens_bins_output);
@@ -596,6 +647,21 @@ Config load_config(const char *ini_path, MPI_Comm comm, const char *stage_overri
     Config cfg;
     apply_ini(cfg, text);
     if (stage_override) cfg.stage = parse_stage(stage_override);
+    const auto &pz = cfg.photoz;
+    if (pz.enabled && cfg.stage != Stage::pull) {
+        if ((pz.mode != "diagnose" && pz.mode != "apply") || pz.method != "rake" ||
+            (pz.selection != "unknown" && pz.selection != "verified" && pz.selection != "biased") ||
+            pz.passes < 1 || pz.passes > 100 || !(pz.min_coverage > 0 && pz.min_coverage <= 1) ||
+            pz.min_lens < 1 || pz.min_source < 1)
+            throw std::runtime_error("Invalid [photoz_calibration] mode, selection, method, passes or thresholds");
+        if (cfg.stage == Stage::measure || cfg.stage == Stage::all) {
+            for (auto table : {&pz.lens, &pz.source}) {
+                if (table->path.empty() || (table->min_z && table->max_z && *table->min_z >= *table->max_z) ||
+                    (table->min_mag && table->max_mag && *table->min_mag >= *table->max_mag))
+                    throw std::runtime_error("Photo-z calibration requires two paths and valid selection bounds");
+            }
+        }
+    }
     if (cfg.jackknife_max_failed < 0)
         throw std::runtime_error("measurement.jackknife-max-failed must be nonnegative");
     if (cfg.stage == Stage::measure || cfg.stage == Stage::all) validate_measurement_config(cfg);

@@ -24,6 +24,9 @@ test-search-and-cuts: $(SELECTION_TEST)
 test-stages: $(TARGET)
 	$(PYTHON) tests/stages.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
 
+test-photoz: $(TARGET)
+	$(PYTHON) tests/photoz.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
+
 test-systematics: $(TARGET)
 	$(PYTHON) tests/systematics.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
 
@@ -32,4 +35,4 @@ clean: clean-tests
 clean-tests:
 	rm -f $(CATALOG_TEST) $(SELECTION_TEST)
 
-.PHONY: test-catalogs test-search-and-cuts test-stages test-systematics clean-tests
+.PHONY: test-photoz test-catalogs test-search-and-cuts test-stages test-systematics clean-tests

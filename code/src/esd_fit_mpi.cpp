@@ -26,6 +26,12 @@ void broadcast_input(FitInput &input, int rank, MPI_Comm comm) {
     MPI_Bcast(input.covariance.data(), count * count, MPI_DOUBLE, 0, comm);
     MPI_Bcast(&input.hartlap_regions, 1, MPI_DOUBLE, 0, comm);
     MPI_Bcast(&input.hartlap_factor, 1, MPI_DOUBLE, 0, comm);
+    int kernel_size=static_cast<int>(input.photoz_kernel.size());
+    MPI_Bcast(&kernel_size,1,MPI_INT,0,comm);
+    if (kernel_size) {
+        if (rank) input.photoz_kernel.resize(kernel_size);
+        MPI_Bcast(input.photoz_kernel.data(),kernel_size,MPI_DOUBLE,0,comm);
+    }
     MPI_Bcast(&input.reduced_shear_order, 1, MPI_INT, 0, comm);
     MPI_Bcast(&input.reduced_shear_max_kappa, 1, MPI_DOUBLE, 0, comm);
     MPI_Bcast(&input.reduced_shear_max_tail, 1, MPI_DOUBLE, 0, comm);

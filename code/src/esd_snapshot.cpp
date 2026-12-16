@@ -9,6 +9,7 @@ constexpr char magic[] = "FQESDMEA";
 constexpr std::uint32_t version = 3;
 constexpr std::uint32_t parent_version = 6;
 constexpr std::uint32_t fd_version = 7;
+constexpr std::uint32_t photoz_version = 8;
 constexpr std::uint32_t random_version = 4;
 constexpr std::uint32_t fixed_random_version = 5; // Only full random values and their PDF statuses.
 
@@ -168,8 +169,9 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
         const auto &[center, cosmology, sample, radial_bins] = m.metadata;
         const auto &cal = m.calibration;
         out.write(magic, sizeof(magic) - 1);
-        const bool extended = has_random || m.pixel_scale > 0 || m.fd_fits.has_value();
-        out.put(m.fd_fits ? fd_version : extended ? parent_version : version);
+        const bool photoz = !m.photoz.bins.empty();
+        const bool extended = photoz || has_random || m.pixel_scale > 0 || m.fd_fits.has_value();
+        out.put(photoz ? photoz_version : m.fd_fits ? fd_version : extended ? parent_version : version);
         out.put(static_cast<std::uint32_t>(center));
         out.put(static_cast<std::uint32_t>(radial_bins));
         out.put(static_cast<std::uint32_t>(sample.regions));
@@ -232,6 +234,18 @@ void write_measurement(const bcg::fs::path &path, const Measurement &m) {
             const int random_regions = m.random_jackknife ? sample.regions : 0;
             for (const auto &bin : m.random_bins) write_random_bin(out, bin, random_regions);
         }
+        if (photoz) {
+            if (m.photoz.bins.size()!=m.bins.size())
+                throw std::runtime_error("Wrong number of photo-z response bins");
+            out.put(std::uint32_t(m.photoz.verified));
+            for (const auto &v:m.photoz.bins) {
+                out.put(v.coverage);
+                out.put(v.lens_neff);
+                out.put(v.source_neff);
+                out.write(v.scales.data(),photoz_nodes);
+                out.write(v.weights.data(),photoz_nodes);
+            }
+        }
         out.seal();
     });
 }
@@ -248,9 +262,9 @@ Measurement read_measurement(const bcg::fs::path &path) {
         if (std::string(prefix, sizeof(prefix)) != magic)
             throw std::runtime_error("Unsupported measurement snapshot format");
         const auto saved_version = in.get<std::uint32_t>();
-        if (saved_version < 2 || saved_version > fd_version)
+        if (saved_version < 2 || saved_version > photoz_version)
             throw std::runtime_error("Unsupported measurement snapshot version " + std::to_string(saved_version) +
-                " (expected 2–" + std::to_string(fd_version) + "). Rerun the measure stage with this binary.");
+                " (expected 2–" + std::to_string(photoz_version) + "). Rerun the measure stage with this binary.");
         const auto center = in.get<std::uint32_t>();
         const auto n = in.get<std::uint32_t>();
         const auto regions = in.get<std::uint32_t>();
@@ -352,7 +366,7 @@ Measurement read_measurement(const bcg::fs::path &path) {
             m.pixel_scale = in.get<double>();
             if (mode > 2 || !std::isfinite(m.pixel_scale) || m.pixel_scale < 0)
                 throw std::runtime_error("Invalid measurement extension");
-            if (saved_version == fd_version) {
+            if (saved_version == fd_version || (saved_version >= photoz_version && m.calibration_sources >= 0)) {
                 auto &fits = m.fd_fits.emplace();
                 for (std::size_t i = 0; i < fits.size(); ++i) {
                     auto &fit = fits[i];
@@ -392,7 +406,8 @@ Measurement read_measurement(const bcg::fs::path &path) {
         if (mode) {
             m.random_jackknife = mode == 1;
             const auto random_regions = m.random_jackknife ? regions : 0;
-            if (in.remaining() != 16 + n*(34 + 26ULL*random_regions))
+            const auto photoz_bytes = saved_version >= photoz_version ? 4 + 8ULL*n*(3+2*photoz_nodes) : 0;
+            if (in.remaining() != 16 + n*(34 + 26ULL*random_regions) + photoz_bytes)
                 throw std::runtime_error("Invalid random measurement snapshot length");
             m.random_lenses = in.get<std::int64_t>();
             if (m.random_lenses <= 0) throw std::runtime_error("Invalid random lens count");
@@ -405,6 +420,26 @@ Measurement read_measurement(const bcg::fs::path &path) {
                     throw std::runtime_error("Mismatched parent center counts");
             }
             for (const auto &bin : m.bins) m.random_bins.push_back(read_random_bin(in, bin, random_regions));
+        }
+        if (saved_version >= photoz_version) {
+            const auto verified=in.get<std::uint32_t>();
+            if (verified>1) throw std::runtime_error("Invalid photo-z selection flag");
+            m.photoz.verified=verified;
+            m.photoz.bins.resize(n);
+            for (auto &v:m.photoz.bins) {
+                v.coverage=in.get<double>();
+                v.lens_neff=in.get<double>();
+                v.source_neff=in.get<double>();
+                in.read(v.scales.data(),photoz_nodes);
+                in.read(v.weights.data(),photoz_nodes);
+                if (!(v.coverage>=0 && v.coverage<=1 && std::isfinite(v.lens_neff) && v.lens_neff>=0 &&
+                      std::isfinite(v.source_neff) && v.source_neff>=0))
+                    throw std::runtime_error("Invalid photo-z diagnostics");
+                for (int j=0;j<photoz_nodes;++j)
+                    if (!(std::isfinite(v.scales[j]) && v.scales[j]>0 &&
+                          std::isfinite(v.weights[j]) && v.weights[j]>=0))
+                        throw std::runtime_error("Invalid photo-z kernel");
+            }
         }
         m.id = in.verify();
         for (const auto &bin : m.bins) validate_replicas(bin, regions);

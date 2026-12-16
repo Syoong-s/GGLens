@@ -26,7 +26,10 @@ std::vector<bcg::Lens> load_lenses(const Config &cfg, MPI_Comm comm) {
         columns.group = bcg::read_group_file_columns(triples, cfg.group_file_columns, cfg.center, comm);
     else
         columns = bcg::read_lens_columns(triples, columns, cfg.center, comm);
-    if (!rank && !cfg.cache.empty()) {
+    // Legacy center caches do not carry richness.
+    if (cfg.photoz.enabled && !columns.group.richness)
+        throw std::runtime_error("Photo-z calibration requires grp-richness or group_columns.richness");
+    if (!rank && !cfg.cache.empty() && !cfg.photoz.enabled) {
         key = bcg::catalog_fingerprint(triples, cfg.zmin, cfg.zmax, cfg.mmin, cfg.mmax, cfg.center, columns);
         cache_hit = bcg::read_lens_cache(cfg.cache, key, triples, cfg.center, lenses);
     }
@@ -69,7 +72,7 @@ std::vector<bcg::Lens> load_lenses(const Config &cfg, MPI_Comm comm) {
         else bcg::resolve_dr9_centroids(triples, columns, lenses, comm);
     }
     if (!rank) {
-        bcg::write_lens_cache(cfg.cache, key, cfg.center, lenses);
+        if (!cfg.photoz.enabled) bcg::write_lens_cache(cfg.cache, key, cfg.center, lenses);
         std::cout << "Resolved " << lenses.size() << ' ' << bcg::center_name(cfg.center)
                   << " centers" << std::endl;
     }

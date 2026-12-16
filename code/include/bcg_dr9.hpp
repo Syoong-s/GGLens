@@ -38,6 +38,7 @@ struct GroupColumns {
     CatalogTextFormat text;
     MassFormat mass_format = MassFormat::log10;
     std::optional<DirectCenter> direct = std::nullopt;
+    int richness = 0;
 };
 struct GalaxyColumns {
     int id, ra, dec, luminosity, stellar_mass, photometry_select;

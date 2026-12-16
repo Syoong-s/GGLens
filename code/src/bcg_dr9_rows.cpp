@@ -2,8 +2,7 @@
 #include <iostream>
 
 namespace bcg {
-namespace {
-int first_row_width(const std::string &path, const CatalogTextFormat &format, std::string *header = nullptr) {
+int first_row_width(const std::string &path, const CatalogTextFormat &format, std::string *header) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open catalog: " + path);
     if (format.header) {
@@ -43,6 +42,7 @@ std::vector<std::string> group_header_fields(std::string_view line, CatalogDelim
     return fields;
 }
 
+namespace {
 int resolve_column(int column, int width, const char *key, bool allow_zero = false) {
     if (column == 0 && allow_zero) return 0;
     const int resolved = column < 0 ? width + column + 1 : column;
@@ -90,6 +90,7 @@ GroupColumns read_group_file_columns(const std::vector<CatalogTriple> &triples,
     group.id = mapped.count("grp-id") ? bind("grp-id") : 0;
     group.redshift = bind("grp-zp");
     group.halo_mass = bind("grp-log-halo-mass");
+    if (mapped.count("grp-richness")) group.richness = mapped.at("grp-richness") + 1;
     auto &d = group.direct.emplace();
     d.stellar_unit = settings.stellar_unit;
     d.stellar_format = settings.stellar_format.value_or(settings.mass_format);
@@ -138,6 +139,7 @@ LensColumns read_lens_columns(const std::vector<CatalogTriple> &triples,
     group.id = resolve_column(group.id, group_width, "group_columns.id", true);
     group.redshift = resolve_column(group.redshift, group_width, "group_columns.redshift");
     group.halo_mass = resolve_column(group.halo_mass, group_width, "group_columns.log-halo-mass");
+    if (group.richness) group.richness = resolve_column(group.richness, group_width, "group_columns.richness");
     galaxy.id = resolve_column(galaxy.id, galaxy_width, "galaxy_columns.id", true);
     galaxy.ra = resolve_column(galaxy.ra, galaxy_width, "galaxy_columns.ra");
     galaxy.dec = resolve_column(galaxy.dec, galaxy_width, "galaxy_columns.dec");

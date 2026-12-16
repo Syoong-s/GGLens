@@ -5,6 +5,9 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 | File | Contents |
 | --- | --- |
 | `measurement/ESD_results_measurement.bin` | All measured bins, both sets of jackknife replicas and fit statuses, deleted pair counts, covariance weighting, lens and calibration statistics, cosmology, plus reduced-shear response coefficients, conditional replicas and diagnostics |
+| `measurement/ESD_results_photoz_coverage.dat` | Optional [photo-z diagnostics](PHOTOZ.md) with coverage, effective spectra, residual imbalance, dilution and selection status |
+| `measurement/ESD_results_photoz_weights.dat` | Parent and radial target fractions, initial and final spectral weight fractions |
+| `measurement/ESD_results_photoz_kernel.dat` | Nonzero radius ratios and response weights, also stored in the measurement snapshot |
 | `measurement/group_info.dat` | Count, mean halo mass, and population standard deviation for groups with at least one lens–source pair |
 | `measurement/ESD_results_lens_bins.dat` | Contributing real lenses, pair counts, mass and redshift statistics, angular moments and region counts for each measured bin |
 | `measurement/ESD_results_jackknife_regions.dat` | Angular extent and nearest-center spacing for each Jackknife region |

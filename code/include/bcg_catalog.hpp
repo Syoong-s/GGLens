@@ -32,6 +32,7 @@ struct Lens {
     std::int64_t galaxy_id = -1;
     double stellar_mass = 0; // Linear catalog value in galaxy_columns.stellar-mass-unit.
     int photometry_select = 0;
+    double richness = 0;
 };
 static_assert(std::is_trivially_copyable<Lens>::value, "MPI Lens broadcast requires POD");
 
@@ -48,7 +49,7 @@ struct SourceRecord {
     double ra = 0, dec = 0, zp = 0;
     double g1 = 0, g2 = 0, de = 0, h1 = 0, h2 = 0;
     double gf1 = 0, gf2 = 0;
-    double zp_err = 0;
+    double zp_err = 0, mag_i = 0, color = 0;
 };
 
 struct Source : SourceRecord {

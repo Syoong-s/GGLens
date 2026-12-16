@@ -11,6 +11,7 @@ The default fit includes a reduced-shear convergence expansion using saved local
 | [Quick start](doc/QUICKSTART.md) | Build, configure, and launch a first run |
 | [Input catalogs](doc/INPUTS.md) | Lens catalog layouts and the required shear columns |
 | [Configuration](doc/CONFIGURATION.md) | Center choice, sample limits, and optional settings |
+| [Photometric redshift calibration](doc/PHOTOZ.md) | Two spectroscopic reference tables, sample coverage, effective counts and model projection |
 | [Results](doc/RESULTS.md) | Output filenames, units, and table columns |
 
 Download `FQ_GGLens-v<version>.tar.gz` from GitHub Releases. Run `make -C code` from the extracted archive or repository root to build `code/esd_bcg_mpi`. Use the bundled `code/esd.example.ini` as a template for your run. Open the matching tag for these guides. [Example configuration](code/esd.example.ini)

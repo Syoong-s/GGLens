@@ -5,6 +5,9 @@
 #include <string_view>
 
 namespace bcg {
+int first_row_width(const std::string &path, const CatalogTextFormat &format, std::string *header = nullptr);
+std::vector<std::string> group_header_fields(std::string_view line, CatalogDelimiter delimiter);
+
 inline constexpr std::string_view catalog_whitespace = " \t\r";
 
 inline bool is_catalog_data_row(std::string_view line) {

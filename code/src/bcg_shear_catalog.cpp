@@ -9,7 +9,7 @@ using Field = ShearRow::Field;
 // Method: Validate the first header, bind inputs and compile configured cut expressions.
 // ==========================================
 ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &shear_columns,
-                                const Cuts &cuts, bool use_pair_redshift_error) {
+                                const Cuts &cuts, bool use_pair_redshift_error, bool photoz) {
     std::ifstream in(path);
     std::string header;
     if (!std::getline(in, header)) throw std::runtime_error("Cannot read shear header: " + path);
@@ -42,11 +42,17 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
     assign("ext-ra", Field::ra);
     assign("ext-dec", Field::dec);
     assign("ext-zp", Field::zp);
-    if (use_pair_redshift_error) assign("ext-zp-err", Field::zp_err);
+    if (use_pair_redshift_error || photoz) assign("ext-zp-err", Field::zp_err);
+    if (photoz) {
+        assign("ext-mag-i", Field::mag_i);
+        assign("ext-color", Field::color);
+    }
     if (cuts.ccd_cut_enabled()) assign("ext-ccd-num", Field::ccd_num);
     if (cuts.exposure_bar_enabled()) assign("ext-expo-num", Field::expo_num);
     if (cuts.bar_enabled()) {
-        assign("ext-mag-stellar-locus", Field::mag_stellar_locus);
+        auto &mag = layout.columns[resolve("ext-mag-stellar-locus")];
+        if (mag.destination == Field::mag_i) mag.copy_bar_magnitude = true;
+        else assign("ext-mag-stellar-locus", Field::mag_stellar_locus);
         assign("int-half_light_flux", Field::half_light_flux);
         assign("int-half_light_area", Field::half_light_area);
         assign("int-psf_FWHM", Field::psf_fwhm);
@@ -96,6 +102,7 @@ bool parse_shear_values(const std::string &line, ShearRow &row, const ShearLayou
                     std::to_string(lineno) + ", column " + std::to_string(i + 1));
             if (!valid_catalog_value(value)) finite_row = false;
             if (column.destination >= 0) row.values[static_cast<std::size_t>(column.destination)] = value;
+            if (column.copy_bar_magnitude) row.values[Field::mag_stellar_locus] = value;
             if (column.expression_input) values[i] = value;
         }
         while (std::isspace(static_cast<unsigned char>(*p))) ++p;
@@ -124,12 +131,12 @@ void broadcast_records(std::vector<T> &records, int rank, MPI_Comm comm) {
 // Method: Read the first header on rank zero and broadcast the shared layout and code.
 // ==========================================
 ShearLayout read_shear_layout(const std::string &first_path, const ShearColumns &shear_columns,
-                              const Cuts &cuts, bool use_pair_redshift_error, MPI_Comm comm) {
+                              const Cuts &cuts, bool use_pair_redshift_error, MPI_Comm comm, bool photoz) {
     int rank = 0;
     MPI_Comm_rank(comm, &rank);
     ShearLayout layout;
     if (rank == 0) {
-        layout = detect_shear_layout(first_path, shear_columns, cuts, use_pair_redshift_error);
+        layout = detect_shear_layout(first_path, shear_columns, cuts, use_pair_redshift_error, photoz);
     } else {
         const double inf = std::numeric_limits<double>::infinity();
         for (const auto &cut : cuts.expressions)

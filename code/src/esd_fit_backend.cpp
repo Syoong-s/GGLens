@@ -195,6 +195,10 @@ void FitBackend::setup(const FitInput &input, const std::vector<double> &corr) {
     const auto response = as_list(input.reduced_shear_response);
     const auto response_noise = as_list(input.reduced_shear_noise);
     const auto bins = selected_bins(input);
+    if (!input.photoz_kernel.empty()) {
+        const auto kernel = as_list(input.photoz_kernel);
+        if (PyDict_SetItemString(runtime_->options.get(),"photoz_kernel",kernel.get()) != 0) checked(nullptr);
+    }
     runtime_->problem = checked(PyObject_CallMethod(runtime_->module.get(), "FitProblem", "OOOddOOOidddOdKOdd",
                                radius.get(), measured.get(), covariance.get(),
                                input.metadata.sample.stellar_mass, input.metadata.cosmology.omega_m, data.get(),

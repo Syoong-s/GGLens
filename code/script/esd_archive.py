@@ -141,6 +141,7 @@ class CurveArchive:
     rows: np.ndarray
     best_row: int
     components: np.ndarray
+    photoz: object = None  # Projection nodes live in the verified chain metadata.
 
     def radius(self, observed):
         result = np.union1d(self.extra_radii, observed)
@@ -223,7 +224,8 @@ def read_curves(path, chain):
     if (indices[-1] >= math.prod(chain.shape) or np.any(indices[1:] <= indices[:-1])
             or np.any(rows >= unique)):
         raise ValueError("Invalid ESD curve sample indices")
-    return CurveArchive(radius_count, extra_radii, indices, rows, best, components)
+    return CurveArchive(radius_count, extra_radii, indices, rows, best, components,
+                        chain.metadata.get('systematics', {}).get('photoz_kernel'))
 
 
 @contextmanager

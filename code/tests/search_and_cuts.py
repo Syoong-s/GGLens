@@ -44,6 +44,12 @@ def check_example_coverage(code):
     assert example["run"]["group-entry"] == "list"
     group_fields = "id ra dec zp log-halo-mass bcg-ra bcg-dec log-stellar-mass lwc-ra lwc-dec nwc-ra nwc-dec"
     assert {"grp-" + key for key in group_fields.split()} <= set(example["group_file_columns"])
+    for section, columns in (("photoz_lens_columns", "log-mh richness"),
+                             ("photoz_source_columns", "z-phot-err mag color")):
+        for key in ("ra dec z-phot z-spec id weight " + columns).split():
+            supported.add(f"{section}.{key}")
+    assert example["photoz_calibration"]["enabled"] == "false"
+    assert example["photoz_calibration"]["mode"] == "diagnose"
     fixed = {key for key in actual if not key.startswith(
         ("external_columns.ext-", "shear_columns.int-", "group_file_columns.grp-", "cut.cut-"))}
     assert fixed == supported, (supported - fixed, fixed - supported)

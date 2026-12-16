@@ -94,7 +94,7 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     if (!rank) files = bcg::read_shear_list(cfg.shear_list);
     bcg::broadcast_paths(files, comm);
     const auto layout = bcg::read_shear_layout(files.front(), cfg.shear_columns, cfg.cuts,
-                                             cfg.uses_pair_redshift_error(), comm);
+                                             cfg.uses_pair_redshift_error(), comm, cfg.photoz.enabled);
     if (!rank) std::cout << "First shear catalog columns: " << layout.columns.size() << '\n'
                          << "Restore catalog FD: " << cfg.fd_corrected << '\n'
                          << "Shear files: " << files.size() << ", ranks: " << size
@@ -156,6 +156,7 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     scratch.cleanup(comm);
     if (rank) return;
     measurement.metadata = {cfg.center, cfg.cosmology, stack.sample, cfg.n_r_bins};
+    measurement.photoz = std::move(spools.photoz);
     measurement.groups_per_region = std::move(stack.groups_per_region);
     measurement.photometry_selected = stack.photometry_selected;
     measurement.requested_regions = cfg.n_jack;
