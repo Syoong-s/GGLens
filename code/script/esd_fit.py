@@ -125,7 +125,7 @@ class FitProblem:
                 self.priors.append(prior)
                 self.settings[kind] = prior.info
         self.dilution = None
-        if options.get("boost_mode") == "apply":
+        if options.get("boost_mode") == "external":
             self.dilution, self.dilution_cov, self.settings["boost"] = boost_calibration(
                 options["boost_json"], measurement_id, bins)
             self.data_cov = self.cov / hartlap_factor

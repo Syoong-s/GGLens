@@ -283,11 +283,12 @@ void FitBackend::pull(const Config &cfg) {
     auto *low = PyTuple_GetItem(opened.get(), 6), *high = PyTuple_GetItem(opened.get(), 7);
     if (low && low != Py_None) range.low = PyFloat_AsDouble(low);
     if (high && high != Py_None) range.high = PyFloat_AsDouble(high);
+    const bool count_boost = PyObject_IsTrue(PyTuple_GetItem(opened.get(), 8));
     if (PyErr_Occurred()) checked(nullptr);
     if (max_failed < 0 || max_failed > std::numeric_limits<int>::max())
         throw std::runtime_error("Invalid fit archive jackknife_max_failed");
     const auto data = load_pull_input(cfg, PyBytes_AS_STRING(source.get()), measurement_id, weight,
-                                      static_cast<int>(max_failed), separate, range);
+                                      static_cast<int>(max_failed), separate, range, count_boost);
     const auto &input = data.fit;
     const auto radius = as_list(input.radius);
     const auto measured = as_list(input.measured);

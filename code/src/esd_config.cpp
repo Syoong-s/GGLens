@@ -507,12 +507,16 @@ void validate_fit_config(const Config &c) {
         throw std::runtime_error("fit.hartlap-count must be regions, active or kish");
     if (c.random_covariance != "legacy" && c.random_covariance != "separate")
         throw std::runtime_error("fit.random-covariance must be legacy or separate");
-    if (c.boost_mode != "off" && c.boost_mode != "diagnostic" && c.boost_mode != "apply")
-        throw std::runtime_error("fit.boost-mode must be off, diagnostic or apply");
+    if (c.boost_mode != "off" && c.boost_mode != "diagnostic" &&
+            c.boost_mode != "count" && c.boost_mode != "external")
+        throw std::runtime_error("fit.boost-mode must be off, diagnostic, count or external");
     if (c.stage == Stage::all && c.boost_mode != "off" && !c.random_catalog.enabled)
         throw std::runtime_error("Boost requires random_catalog.enabled=true");
-    if (c.boost_mode == "apply" && c.boost_response_file.empty())
-        throw std::runtime_error("Boost apply requires fit.boost-response-file");
+    if (c.stage == Stage::all && (c.boost_mode == "count" || c.boost_mode == "external") &&
+            !c.random_catalog.jackknife)
+        throw std::runtime_error("Boost " + c.boost_mode + " requires random_catalog.jackknife=true");
+    if (c.boost_mode == "external" && c.boost_response_file.empty())
+        throw std::runtime_error("Boost external requires fit.boost-response-file");
     if (c.halofit_version != "original" && c.halofit_version != "takahashi" && c.halofit_version != "mead2020")
         throw std::runtime_error("fit.halofit-version must be original, takahashi or mead2020");
     if (c.stage == Stage::diagnose) return;
@@ -688,7 +692,7 @@ Config load_config(const char *ini_path, MPI_Comm comm, const char *stage_overri
             if (cfg.concentration_prior != "off") share(cfg.concentration_prior, cfg.concentration_json);
             if (cfg.halo_bias_prior != "off") share(cfg.halo_bias_prior, cfg.bias_json);
         }
-        if (cfg.boost_mode == "apply") share(cfg.boost_response_file, cfg.boost_json);
+        if (cfg.boost_mode == "external") share(cfg.boost_response_file, cfg.boost_json);
     }
     return cfg;
 }

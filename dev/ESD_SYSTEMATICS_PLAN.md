@@ -11,7 +11,7 @@
 | 提议 | 审查结论 | 必要性与安排 |
 |---|---|---|
 | 1. 三种 Hartlap 计数 | 采纳，保留原开关，三种结果同时报告。默认沿用原算法 | **优先**。用于评估逆协方差敏感性，三种计数均不能保证给出独立样本数 |
-| 2. Boost factor | 采纳，分为关闭、只诊断、应用已标定修正。后两种均需随机目录 | **内区优先诊断**。原始配对数比不足以直接校正 PDF_SYM |
+| 2. Boost factor | 关闭、只诊断、配对计数修正、外部标定修正。后三种均需随机目录 | **内区优先诊断**。使用计数近似时需评估成员与背景的响应差异 |
 | 3. 真实与随机分别加权 | 采纳。按同一天区对齐后相减，再构造协方差 | **启用同步删区时优先**。先与旧算法、等权和模拟真值对照 |
 | 4. `pixel-scale` | 采纳，先核对上游 PSF 单位和像元尺度 | **跨巡天优先**。两种恒星筛选都关闭时不改变现有样本 |
 | 5. 自标定按 $\beta$ 加权 | 保留作试验。先做分层标定和已知剪切注入 | **暂缓设为默认**。PDF_SYM 的有效权重不能直接从 $\beta$ 读出 |
@@ -104,13 +104,14 @@ $$
 B_{\rm count}(R)=\frac{P_L(R)/N_L}{P_Q(R)/N_Q}.
 $$
 
-**建议 `[fit] boost-mode` 的三种取值**
+**当前 `[fit] boost-mode` 的四种取值**
 
 | 模式 | 行为 |
 |---|---|
 | `off` | 默认关闭，随机相减仍可独立使用 |
 | `diagnostic` | 输出 $B_{\rm count}$、删区结果、误差及与 ESD 的相关性，不改变拟合。若只保存固定随机值，只给可计算的点估计，标记缺少联合误差 |
-| `apply` | 要求同一测量已启用随机目录、归一化可追溯，且有匹配样本的有效响应标定与不确定度。首版仅接受同步删区，缺失时明确报错 |
+| `count` | 对随机相减后的切向和交叉信号乘以配对计数比。每个同步删区副本重新计算计数比，详见[协方差计算](../doc/SYSTEMATICS.md#count-correction) |
+| `external` | 需要同步删区、可追溯的母样本归一化和独立标定的 PDF-SYM 响应及协方差 |
 
 若团成员的平均切向信号和内禀排列可忽略，且成员占估计量有效响应的比例为 $f_{\rm eff}$，则 $B_{\rm eff}=1/(1-f_{\rm eff})$。例如有效污染为 10%，信号需乘 1.111。**$B_{\rm count}$ 只在成员与背景响应相近、可见性一致、无其他数密度变化时才可近似 $B_{\rm eff}$。** 中心亮星系遮挡、混叠、放大及曝光重复均可能改变计数，$B_{\rm count}<1$ 也不能直接判为负污染。可参考 [DES Y1 的成员红移分布分解与模拟验证](https://arxiv.org/abs/1812.05116)。
 
@@ -240,7 +241,7 @@ hartlap-count = regions
 random-covariance = separate
 cross-null-test = true
 boost-mode = diagnostic
-# boost-response-file = boost_calibration.dat
+# boost-response-file = boost_calibration.json
 # radius-min = 0.1
 # radius-max = 30
 concentration-prior = off

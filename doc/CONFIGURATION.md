@@ -176,8 +176,8 @@ A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`,
 | `hartlap-count` | `regions` | Use the smallest valid region count, populated count (`active`) or effective count (`kish`) among fitted bins. |
 | `random-covariance` | `separate` | Use per-catalog pair fractions with matched deletions. Use `legacy` for historical real-only fractions. |
 | `cross-null-test` | `false` | Export full covariance and nominal cross PTE during pull. Enabled in the example. |
-| `boost-mode` | `off` | Choose `diagnostic` for a normalized pair-count ratio or `apply` for an independently calibrated model response. Both need a v6 or v7 random measurement. |
-| `boost-response-file` | unset | Response JSON required by `apply`. |
+| `boost-mode` | `off` | `diagnostic` reports normalized pair counts. `count` multiplies the random-subtracted signal by the count ratio. `external` fits an independently calibrated response. All three need random measurements with parent counts. Both corrections require matched random jackknife deletions. See [Boost](SYSTEMATICS.md#boost). |
+| `boost-response-file` | unset | Independent PDF-SYM response JSON, read only in `external` mode. |
 | `concentration-prior`, `halo-bias-prior` | `off` | Set either or both to a conditional prior JSON path. |
 | `halofit-version` | `original` | CAMB nonlinear model. Other choices are `takahashi` and `mead2020`. |
 | `input` | unset | In `stage = fit` or `diagnose`, set a path to a `*_measurement.bin` from another run. The default is the snapshot derived from `[run] output` and `output-dir`. A later `pull` follows the fit's saved reference. Set this key in `pull` to locate the same snapshot after moving it. |

@@ -190,9 +190,17 @@ def diagnostics(audit, covariance, settings):
                           count_signal_covariance=ub@ud.T, equal_signal_covariance=ud@ud.T)
             extra[:,0] = np.linalg.norm(ub,axis=1)
             meta["count_errors"] = "equal matched region deletions"
+        elif settings["boost_mode"] == "count":
+            raise ValueError("Count boost requires matched random jackknife replicas")
         else:
             meta["count_errors"] = "unavailable with fixed random"
-        if settings["boost_mode"] == "apply":
+        if settings["boost_mode"] == "count":
+            # C++ already corrected both components and rebuilt their covariances.
+            meta["table_signal"] = "count_corrected"
+            arrays["corrected_signal_replicas"] = b*d
+            arrays["corrected_display_covariance"] = ct
+            extra[:, 1:] = rows[:, [9, 5, 6]]
+        elif settings["boost_mode"] == "external":
             calibration = settings["boost"]
             if calibration["bins"] != (np.flatnonzero(fit)+1).tolist():
                 raise ValueError("Boost bins changed after fitting")
@@ -229,6 +237,6 @@ def write_diagnostics(table, snapshot, audit, covariance, settings, reserved=())
 
 def diagnose(table, snapshot, audit, covariance, options, bins):
     settings = dict(options, cross_null_test=True)
-    if options["boost_mode"] == "apply":
+    if options["boost_mode"] == "external":
         settings["boost"] = boost_calibration(options["boost_json"], audit["measurement_id"], bins)[2]
     write_diagnostics(table, snapshot, audit, covariance, settings)

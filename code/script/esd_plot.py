@@ -221,8 +221,12 @@ def open_saved_fit(archive):
     chain, _ = fit
     max_failed = chain.metadata.get("jackknife_max_failed", 0)
     selection = chain.metadata.get("radius_selection", {})
+    boost = chain.metadata.get("systematics", {}).get("boost_mode", "off")
+    if boost not in ("off", "diagnostic", "count", "external"):
+        raise ValueError(f"Unknown archived boost mode: {boost}")
     return (fit, chain.measurement_path, chain.measurement_id, chain.jackknife_weight, max_failed,
-            chain.metadata.get("separate", False), selection.get("requested_min"), selection.get("requested_max"))
+            chain.metadata.get("separate", False), selection.get("requested_min"), selection.get("requested_max"),
+            boost == "count")
 
 
 # ==========================================
@@ -246,6 +250,7 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
     stats = chain.metadata.get("fit_statistics", {})
     chi2, dof = stats.get("chi2_map", -2 * best[-1]), len(radii) - 5
     settings = chain.metadata.get("systematics", {})
+    boost = settings.get("boost_mode", "off")
     profiles = plot_profiles(draws, radii, context["stellar_mass"])
     projection = (PhotozProjection(radii, draws.photoz, profiles.radius)
                   if draws.photoz is not None else None)
@@ -269,7 +274,8 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
                        f"actual_min={selection['actual_min']:.17g} actual_max={selection['actual_max']:.17g} "
                        f"unit=comoving_Mpc_over_h bins={','.join(map(str, selection['bins']))}\n")
         if projection is not None:
-            annotation += "# fit_photoz=rake-qbeta-v1 model_projection=true raw_ESD_unchanged=true\n"
+            unchanged = "false" if boost == "count" else "true"
+            annotation += f"# fit_photoz=rake-qbeta-v1 model_projection=true raw_ESD_unchanged={unchanged}\n"
         hartlap = chain.metadata.get("hartlap", {})
         annotation += (f"# fit_hartlap={str(hartlap.get('enabled', False)).lower()} "
                        f"factor={hartlap.get('factor', 1.0):.17g} "
@@ -280,11 +286,12 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
         annotation += (f"# jackknife_max_failed={chain.metadata.get('jackknife_max_failed', 0)} "
                        f"tolerated_bins={failed_summary}\n")
         if settings:
+            signal = "count_corrected" if boost == "count" else "observed"
             annotation += (f"# hartlap_count={hartlap.get('count', 'regions')} "
                            f"random_mode={context['audit']['random_mode']} "
                            f"random_covariance={context['audit']['random_covariance']} "
                            f"halofit={settings.get('halofit_version', 'original')} "
-                           f"boost={settings.get('boost_mode', 'off')} table_signal=observed\n")
+                           f"boost={boost} table_signal={signal}\n")
         if "minima" in hartlap:
             n, active, kish = hartlap["minima"]
             annotation += f"# minimum_regions={n:g} minimum_active={active:g} minimum_kish={kish:.17g}\n"
@@ -293,14 +300,15 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
                            f"min_data_chi2={stats['min_data_chi2']:.17g} "
                            f"loglike_MAP={stats['loglike_map']:.17g} logprior_MAP={stats['logprior_map']:.17g} "
                            f"logpost_MAP={stats['logpost_map']:.17g}\n")
-        if settings.get("cross_null_test") or settings.get("boost_mode", "off") != "off":
+        if settings.get("cross_null_test") or boost != "off":
             from esd_systematics import write_diagnostics
             rows = write_diagnostics(paths["table"], context["snapshot"], context["audit"], covariance,
                                      settings, paths.values())
-            if settings["boost_mode"] == "apply":
+            if boost == "external":
                 fit = rows[:, 10].astype(bool)
                 measured = rows[fit, -2]
                 covariance = np.diag(rows[fit, -1]**2)
+            if boost in ("count", "external"):
                 title += " (boost corrected)"
         staged["table"].write_bytes(table+annotation.encode("utf-8"))
         render_fit(radii, measured, covariance, profiles, chi2, dof, staged["esd"], title)

@@ -21,7 +21,7 @@ boost-mode = off
 mpiexec -n 1 code/esd_bcg_mpi --stage diagnose checks.ini
 ~~~
 
-`diagnose` reads a v2–v7 measurement and writes `checks/sample_diagnostics.tsv` and `checks/sample_covariance.npz`. It needs NumPy and SciPy. No chain, CAMB, source catalog or reduced-shear response is needed. Set `python-path` if needed. Use a distinct output directory for each comparison.
+`diagnose` reads a measurement snapshot and writes `checks/sample_diagnostics.tsv` and `checks/sample_covariance.npz`. It needs NumPy and SciPy. No chain, CAMB, source catalog or reduced-shear response is needed. Set `python-path` if needed. Use a distinct output directory for each comparison.
 
 `fit` freezes the selected methods and calibration summaries in the chain. `pull` uses those saved choices and verifies the measurement checksum. It writes the two extra files when the saved fit requested a cross test or Boost. The example enables the cross test. Historical chains use the historical random covariance.
 
@@ -29,7 +29,7 @@ The optional `[fit] radius-min` and `radius-max` also apply to `diagnose`. The `
 
 ## Read the diagnostics
 
-The first TSV comment is JSON, the second gives column names. Radii are comoving Mpc/h and ESD is in comoving h Msun/pc². Bin numbers start at 1. The eight-column ESD table always retains the observed signal and unscaled jackknife errors.
+The first TSV comment is JSON, the second gives column names. Radii are comoving Mpc/h and ESD is in comoving h Msun/pc². Bin numbers start at 1. The eight-column ESD table and the TSV signal and error columns include the count correction only in `count` mode. Hartlap scaling affects the fit precision only.
 
 ~~~python
 import json
@@ -49,11 +49,31 @@ with np.load("checks/sample_covariance.npz", allow_pickle=False) as data:
 
 ## Boost
 
-Use a random catalog with the same angular selection, masks and redshift distribution as the real lenses. Run `measure` with `[random_catalog] enabled = true` and preferably `jackknife = true`. Use `boost-mode = diagnostic` first. A v6 or v7 snapshot records parent center counts by common region, including centers with zero pairs. `nz` holds the redshift limits followed by ten counts per catalog. Check both histograms, their total variation and the angular selection separately. The program does not reweight the random catalog.
+Use a random catalog with the same angular selection, masks and redshift distribution as the real lenses. Run `measure` with `[random_catalog] enabled = true` and `jackknife = true`. Use `boost-mode = diagnostic` first. The snapshot records parent center counts by common region, including centers with zero pairs. `nz` holds the redshift limits followed by ten counts per catalog. Check both histograms, their total variation and the angular selection separately. The program does not reweight the random catalog.
 
 $B_{\rm count}=(P_L/N_L)/(P_Q/N_Q)$ uses pair counts $P$ and parent counts $N$ in the selected lens sample. Split samples in redshift before measurement when needed. Missing denominators produce NaN. With matched deletions the NPZ includes count ratios, signal replicas and equal-weight delete-one covariance blocks for this joint diagnostic. Incomplete replicas give unavailable joint errors. Fixed randoms give only the central ratio. Masking, blending and magnification can also change this ratio.
 
-`boost-mode = apply` needs matched deletion and `boost-response-file` pointing to independent calibration of the random-subtracted PDF-SYM response. Use the exact measurement ID and fitted bin order from the diagnostics. The JSON below illustrates two bins only. Real fits require at least six.
+### Count correction
+
+~~~ini
+[random_catalog]
+enabled = true
+jackknife = true
+path = random_lenses.dat
+
+[fit]
+boost-mode = count
+~~~
+
+For each bin define $D=L-Q$ from the real and random PDF-SYM estimates. The fit, cross null test, table and plot use $B_{\rm count}D$. Each deletion $r$ recomputes $B_r$ from the remaining pairs and parent centers on both sides. The snapshot stays unchanged. No response file is read. The correction assumes that excess counts trace unlensed sources with comparable estimator response. Inspect ratios below unity carefully. They are used as measured. Avoid correcting the same population again in the photo-z model.
+
+With equal jackknife weights the covariance uses the products $B_r D_r$ directly. The legacy pair option uses the real pair fractions for those products. With separate pair weights, split $B_r D_r = B D_r + (B_r-B)D_r$. The first term uses the separately weighted lens and random contributions multiplied by the full $B$. The second uses common equal-weight deletions because both parent counts can change even in regions without pairs. The two contributions are added per region before forming the covariance, retaining their cross terms. The same procedure applies to the cross component.
+
+In `count` mode, `B_eff` equals `B_count`. The TSV columns `esd`, `sigma`, `cross` and `cross_sigma` already include the correction. The NPZ contains the original random-subtracted `signal_replicas` and the products `corrected_signal_replicas`. Use `tangential_covariance` for the fitted covariance. Run `diagnostic` on the same snapshot to compare unboosted signals.
+
+### External response
+
+`boost-mode = external` needs matched deletion and `boost-response-file` pointing to independent calibration of the random-subtracted PDF-SYM response. Use the exact measurement ID and fitted bin order from the diagnostics. The JSON below illustrates two bins only. Real fits require at least six.
 
 ~~~json
 {

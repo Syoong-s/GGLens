@@ -140,6 +140,10 @@ struct Result {
     std::array<std::vector<bcg::PdfStatus>, 2> pdf_status; // Full fit, then each sky deletion.
     bcg::ReducedShearResponse reduced_shear;
 };
+struct CountBoost {
+    double full = std::numeric_limits<double>::quiet_NaN();
+    std::vector<double> replicas;
+};
 struct Coverage {
     int regions = 0, active = 0, random_active = 0, shared = 0;
     double kish = 0, random_kish = 0;
@@ -261,12 +265,14 @@ LensStack make_random_stack(const std::vector<bcg::Lens> &random_lenses, const L
 Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
                    const Config &cfg, MPI_Comm comm, const std::string &response_diagnostic_path = {});
 Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight,
-                                int max_failed, const std::vector<Result> &random, bool matched, bool separate);
+                                int max_failed, const std::vector<Result> &random, bool matched, bool separate,
+                                const std::vector<CountBoost> *boost);
 JackknifeContributions jackknife_contributions(double full, const std::vector<double> &replicas,
     const Result &bin, JackknifeWeight weight, int max_failed);
 FitInput load_fit_input(const Config &cfg);
 PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
-                          JackknifeWeight weight, int max_failed, bool separate, const FitRange &range);
+                          JackknifeWeight weight, int max_failed, bool separate, const FitRange &range,
+                          bool count_boost);
 void validate_fit_input(const FitInput &input, bool diagonal_only = false);
 Measurement read_measurement(const bcg::fs::path &path);
 void write_measurement(const bcg::fs::path &path, const Measurement &measurement);

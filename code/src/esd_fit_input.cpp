@@ -69,12 +69,31 @@ void require_reduced_shear_responses(const Measurement &measurement, const std::
     throw std::runtime_error(message.str());
 }
 
-// ==========================================
-// Function: from_measurement
-// Method: Estimate each component on the original catalogs before subtracting full signals.
-// ==========================================
+// Use all eligible centers, including those without a pair. Both parent
+// normalizations change when the same region is deleted from each catalog.
+std::vector<CountBoost> count_ratios(const Measurement &m) {
+    std::vector<CountBoost> ratios(m.bins.size());
+    if (m.nz.empty()) return ratios;
+    const auto nl = std::accumulate(m.parent_real.begin(), m.parent_real.end(), 0LL);
+    const auto nq = m.random_lenses;
+    const auto ratio = [](double l, double q, double a, double b) {
+        return q>0 && a>0 && b>0 ? (l/a)/(q/b) : std::numeric_limits<double>::quiet_NaN();
+    };
+    for (std::size_t i = 0; i < ratios.size(); ++i) {
+        const auto &l = m.bins[i], &q = m.random_bins[i];
+        auto &b = ratios[i];
+        b.full = ratio(l.count, q.count, nl, nq);
+        if (!m.random_jackknife) continue;
+        b.replicas.resize(m.parent_real.size());
+        for (std::size_t r = 0; r < b.replicas.size(); ++r)
+            b.replicas[r] = ratio(l.count-l.removed_pairs[r], q.count-q.removed_pairs[r],
+                                  nl-m.parent_real[r], nq-m.parent_random[r]);
+    }
+    return ratios;
+}
+
 FitInput from_measurement(Measurement &measurement, const path &source, JackknifeWeight weight,
-                          int max_failed, bool separate, const FitRange &range) {
+                          int max_failed, bool separate, const FitRange &range, bool count_boost) {
     measurement.weight = weight;
     auto &bins = measurement.bins;
     const bool has_random = !measurement.random_bins.empty();
@@ -82,8 +101,11 @@ FitInput from_measurement(Measurement &measurement, const path &source, Jackknif
     const auto k = measurement.metadata.sample.regions;
     FitInput input;
     input.separate = separate && matched && weight == JackknifeWeight::pair;
+    if (count_boost && (!matched || measurement.nz.empty()))
+        throw std::runtime_error("Boost count requires matched random jackknife replicas and parent counts");
+    const auto ratios = count_ratios(measurement);
     auto covariance = jackknife_covariance(bins, k, weight, max_failed, measurement.random_bins,
-                                           matched, input.separate);
+                                           matched, input.separate, count_boost ? &ratios : nullptr);
     input.metadata = measurement.metadata;
     // Compare full bin edges, allowing for roundoff in log-spaced edge generation.
     input.fit_range = range;
@@ -112,12 +134,7 @@ FitInput from_measurement(Measurement &measurement, const path &source, Jackknif
     for (const auto *counts : {&measurement.parent_real, &measurement.parent_random})
         input.parent_counts.insert(input.parent_counts.end(), counts->begin(), counts->end());
     input.count_minima.fill(k);
-    const auto nl = std::accumulate(measurement.parent_real.begin(), measurement.parent_real.end(), 0LL);
-    const auto nq = measurement.random_lenses;
     const auto nan = std::numeric_limits<double>::quiet_NaN();
-    const auto ratio = [nan](double l, double q, double a, double b) {
-        return q>0 && a>0 && b>0 ? (l/a)/(q/b) : nan;
-    };
     for (std::size_t i = 0; i < bins.size(); ++i) {
         auto &l = bins[i];
         const auto *q = has_random ? &measurement.random_bins[i] : nullptr;
@@ -132,12 +149,14 @@ FitInput from_measurement(Measurement &measurement, const path &source, Jackknif
             save(*q);
             l.measured -= q->measured;
             l.cross -= q->cross;
-            if (matched && nl) {
-                for (int r=0; r<k; ++r) {
-                    input.boost_replicas.push_back(ratio(l.count-l.removed_pairs[r],
-                        q->count-q->removed_pairs[r], nl-measurement.parent_real[r], nq-measurement.parent_random[r]));
-                    input.signal_replicas.push_back(l.tangential_replicas[r]-q->tangential_replicas[r]);
-                }
+            if (count_boost) {
+                l.measured *= ratios[i].full;
+                l.cross *= ratios[i].full;
+            }
+            const auto &b = ratios[i].replicas;
+            input.boost_replicas.insert(input.boost_replicas.end(), b.begin(), b.end());
+            for (std::size_t r = 0; r < b.size(); ++r) {
+                input.signal_replicas.push_back(l.tangential_replicas[r]-q->tangential_replicas[r]);
             }
         }
         const bool used = std::binary_search(input.bins.begin(), input.bins.end(), static_cast<int>(i));
@@ -145,7 +164,7 @@ FitInput from_measurement(Measurement &measurement, const path &source, Jackknif
         auto &a = input.audit;
         a.insert(a.end(), {l.low, l.high, l.effective, static_cast<double>(l.count),
             q ? static_cast<double>(q->count) : nan, l.measured, l.sigma, l.cross, l.cross_sigma,
-            q ? ratio(l.count,q->count,nl,nq) : nan, used ? 1.0 : 0.0});
+            ratios[i].full, used ? 1.0 : 0.0});
         for (int c=0; c<2; ++c) {
             const auto &v = covariance.coverage[c][i];
             const double active = input.separate ? std::min(v.active,v.random_active) : v.active;
@@ -305,10 +324,10 @@ FitInput load_fit_input(const Config &cfg) {
               << ", max failed replicas per bin=" << cfg.jackknife_max_failed << std::endl;
     if (cfg.boost_mode != "off" && (measurement.random_bins.empty() || measurement.nz.empty()))
         throw std::runtime_error("Boost requires a new random_catalog.enabled=true measurement with parent counts");
-    if (cfg.boost_mode == "apply" && !measurement.random_jackknife)
-        throw std::runtime_error("Boost apply requires matched random jackknife replicas");
+    if (cfg.boost_mode == "external" && !measurement.random_jackknife)
+        throw std::runtime_error("Boost external requires matched random jackknife replicas");
     auto input = from_measurement(measurement, source, weight, cfg.jackknife_max_failed,
-                                  cfg.random_covariance == "separate", cfg.fit_range);
+                                  cfg.random_covariance == "separate", cfg.fit_range, cfg.boost_mode == "count");
     if (!input.jackknife_failed_summary.empty())
         std::cout << "Tolerated Jackknife failures: " << input.jackknife_failed_summary << std::endl;
     input.hartlap_correction = cfg.hartlap_correction;
@@ -375,7 +394,8 @@ FitInput load_fit_input(const Config &cfg) {
 // Method: Restore the fit's selection and covariance for export.
 // ==========================================
 PullInput load_pull_input(const Config &cfg, const std::string &saved_measurement, std::uint64_t measurement_id,
-                          JackknifeWeight weight, int max_failed, bool separate, const FitRange &range) {
+                          JackknifeWeight weight, int max_failed, bool separate, const FitRange &range,
+                          bool count_boost) {
     const auto &requested = cfg.stage == Stage::pull && !cfg.fit_input_path.empty()
         ? cfg.fit_input_path : saved_measurement;
     const auto source = bcg::fs::weakly_canonical(bcg::fs::absolute(requested));
@@ -384,7 +404,7 @@ PullInput load_pull_input(const Config &cfg, const std::string &saved_measuremen
     auto measurement = read_measurement(source);
     if (measurement.id != measurement_id)
         throw std::runtime_error("Fit was made from a different measurement snapshot");
-    auto fit = from_measurement(measurement, source, weight, max_failed, separate, range);
+    auto fit = from_measurement(measurement, source, weight, max_failed, separate, range, count_boost);
     validate_fit_input(fit);
     if (cfg.stage == Stage::pull) print_measurement_summary(measurement);
     return {std::move(fit), format_esd_table(measurement, source.filename().string()),

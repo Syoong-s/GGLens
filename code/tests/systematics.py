@@ -14,6 +14,7 @@ from scipy.stats import multivariate_normal
 from stages import CATALOG_SETTINGS, FIT_SETTINGS, load_measurement, measurement_path, write_inputs
 from esd_archive import load_fit
 from esd_fit import FitProblem
+from esd_profiles import restore_draws
 from esd_systematics import AUDIT_FIELDS, HaloPrior, boost_calibration, cross_null
 
 
@@ -162,6 +163,69 @@ def check_measurement_tables(directory, groups, rows, removed):
     assert np.all(reg["theta_rmax_deg"] > 0)
 
 
+def check_count(root, run, snap, baseline, read, tsv):
+    groups, _, stars, _, _, rows, replicas, removed, (nq, rand) = load_measurement(snap, with_random=True)
+    real, random = baseline["parent_counts"]
+    mask = rows["count"] > 0
+    factor = (rows["count"][mask]/real.sum())/(rand["count"][mask]/nq)
+    deleted = ((rows["count"][mask, None]-removed[mask])/(real.sum()-real) /
+               ((rand["count"][mask, None]-rand["removed"][mask])/(nq-random)))
+    assert np.any(factor != 1) and np.any(deleted != factor[:, None])
+    settings = FIT_SETTINGS + f"input = {snap}\nboost-mode = count\ncross-null-test = true\nreduced-shear-order = 0\n"
+    run("beta", "diagnose", FIT_SETTINGS+"boost-mode = count\n", "parent counts")
+    run("fixed", "diagnose", FIT_SETTINGS+"boost-mode = count\n", "matched random")
+    run("count", "fit", settings+"boost-response-file = unused.json\n")
+    # Pull must use the archived mode even if this INI says off.
+    run("count", "pull", FIT_SETTINGS+"boost-mode = off\n")
+    chain, curves = load_fit(root/"count/fit/sample")
+    assert chain.metadata["systematics"]["boost_mode"] == "count"
+    path = root/"count/sample.dat"
+    assert "boost=count table_signal=count_corrected" in path.read_text()
+    table = np.loadtxt(path)
+    np.testing.assert_allclose(table[:, 4:], tsv("count")[:, 5:9])
+    assert np.isnan(table[~mask, 4:]).all()
+    run("equal", "diagnose", "[measurement]\njackknife-weight = equal\n"+settings)
+    run("legacy", "diagnose", settings+"random-covariance = legacy\n")
+
+    def equal(x):
+        return (x.mean(axis=1, keepdims=True)-x)*np.sqrt((len(groups)-1)/len(groups))
+
+    for name in ("count", "equal", "legacy"):
+        data = read(name)
+        values = tsv(name)[mask]
+        np.testing.assert_allclose(data["count_replicas"][mask], deleted)
+        np.testing.assert_allclose(values[:, -3], factor)
+        np.testing.assert_allclose(values[:, -2:], values[:, 5:7])
+        for c, key in enumerate(("tangential", "cross")):
+            l, q = rows[key][mask], rand[key][mask]
+            lr, qr = replicas[c, mask], rand["replicas"][mask, c]
+            y = factor*(l-q)
+            yr = deleted*(lr-qr)
+            if name == "equal":
+                u = equal(yr)
+            elif name == "legacy":
+                u = contributions(y, yr, removed[mask])
+            else:
+                pair = contributions(l, lr, removed[mask])-contributions(q, qr, rand["removed"][mask])
+                u = equal(yr)+factor[:, None]*(pair-equal(lr-qr))
+            cov = u @ u.T
+            np.testing.assert_allclose(values[:, 5+2*c], y)
+            np.testing.assert_allclose(values[:, 6+2*c], np.sqrt(np.diag(cov)))
+            if c:
+                np.testing.assert_allclose(data["cross_covariance"][np.ix_(mask, mask)], cov)
+                chi2 = json.loads(str(data["metadata"]))["cross_common"]["chi2"]
+                np.testing.assert_allclose(chi2, y @ np.linalg.solve(cov, y))
+            else:
+                np.testing.assert_allclose(data["tangential_covariance"], cov)
+                np.testing.assert_allclose(data["corrected_signal_replicas"][mask], yr)
+                if name == "count":
+                    radius, draws, _ = restore_draws(curves, rows["radius"][mask], stars)
+                    residual = y-draws[:, np.searchsorted(radius, rows["radius"][mask]), -1]
+                    chi2 = np.sum(residual*np.linalg.solve(cov, residual.T).T, axis=1)
+                    logp = chain.expand().reshape(-1, 6)[curves.chain_indices, -1]
+                    np.testing.assert_allclose(chain.metadata["hartlap"]["factor"]*chi2, -2*logp)
+
+
 def check_pipeline(root):
     executable, launcher = Path(sys.argv[1]).resolve(), sys.argv[2:]
     write_inputs(root/"inputs")
@@ -237,6 +301,7 @@ def check_pipeline(root):
         np.testing.assert_allclose(read("old")["tangential_covariance"], read(name)["tangential_covariance"])
         run("old", "diagnose", diagnostics+f"input = {old}\n", "parent counts")
 
+    check_count(root, run, snap, a, read, tsv)
     bins = a["tangential_bins"].tolist()
     table = dict(kind="pdf_sym_dilution", version="mock", independent=True, bins=bins,
                  measurement_id=meta["measurement_id"], response=[.9]*len(bins),
@@ -247,9 +312,14 @@ def check_pipeline(root):
             boost_calibration(json.dumps(dict(table, **change)), int(table["measurement_id"], 16), bins)
     response = root/"response.json"
     response.write_text(json.dumps(table))
-    apply = diagnostics.replace("diagnostic", "apply") + "boost-response-file = response.json\nreduced-shear-order = 0\n"
-    run("fixed", "diagnose", apply, "matched random")
-    run("one", "fit", apply+"radius-min = .19\nradius-max = 26\n")
+    external = diagnostics.replace("diagnostic", "external")
+    run("one", "diagnose", diagnostics.replace("diagnostic", "apply"), "fit.boost-mode")
+    run("one", "diagnose", external, "requires fit.boost-response-file")
+    external += "boost-response-file = response.json\nreduced-shear-order = 0\n"
+    run("fixed", "diagnose", external, "matched random")
+    run("external", "diagnose", external+f"input = {snap}\n")
+    np.testing.assert_allclose(tsv("external")[mask, -2], values[mask, 5]/.9)
+    run("one", "fit", external+"radius-min = .19\nradius-max = 26\n")
     response.unlink()
     run("one", "pull", FIT_SETTINGS+"random-covariance = legacy\nradius-min = 1.6\n")
     np.testing.assert_allclose(tsv("one")[mask, -2], values[mask, 5]/.9)
@@ -261,6 +331,7 @@ def check_pipeline(root):
     n = np.min(values[mask, AUDIT_FIELDS.index("t_kish")])
     np.testing.assert_allclose(h["factor"], (n-len(bins)-2)/(n-1))
     assert chain.metadata["separate"] and chain.metadata["systematics"]["boost"]["version"] == "mock"
+    assert chain.metadata["systematics"]["boost_mode"] == "external"
     stats = chain.metadata["fit_statistics"]
     assert stats["min_data_chi2"] <= stats["chi2_map"] < -2*stats["loglike_map"]
 

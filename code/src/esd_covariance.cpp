@@ -83,7 +83,8 @@ double kish(const Result &bin, const std::vector<bool> &skip, int &active) {
 }
 
 JackknifeContributions difference(const Result &lens, const Result *random, bool matched,
-        bool separate, bool cross, JackknifeWeight weight, int max_failed, Coverage &counts) {
+        bool separate, bool cross, JackknifeWeight weight, int max_failed, Coverage &counts,
+        const CountBoost *boost) {
     const auto full = [cross](const Result &s) { return cross ? s.cross : s.measured; };
     const auto replicas = [cross](const Result &s) -> const auto & {
         return cross ? s.cross_replicas : s.tangential_replicas;
@@ -94,13 +95,23 @@ JackknifeContributions difference(const Result &lens, const Result *random, bool
     auto q = matched ? replicas(*random) : std::vector<double>{};
     std::vector<bool> skip(k);
     JackknifeContributions result;
+    if (boost && !(std::isfinite(boost->full) && boost->full > 0)) return result;
+    // For separate pair weights decompose B_r D_r = B D_r + (B_r - B) D_r.
+    // The last term depends on BOTH parent catalogs, even for a region with
+    // zero removed pairs. Use the same common deletions as the count diagnostic.
+    std::vector<double> modulation(split && boost ? k : 0);
     for (std::size_t r = 0; r < k; ++r) {
         if (split) {
             skip[r] = (lens.removed_pairs[r] && !std::isfinite(l[r])) ||
                       (random->removed_pairs[r] && !std::isfinite(q[r]));
+            if (boost) {
+                modulation[r] = (boost->replicas[r]-boost->full)*(l[r]-q[r]);
+                skip[r] = skip[r] || !std::isfinite(modulation[r]);
+            }
             if (skip[r]) l[r] = q[r] = std::numeric_limits<double>::quiet_NaN();
         } else {
             if (random) l[r] -= matched ? q[r] : full(*random);
+            if (boost) l[r] *= boost->replicas[r];
             skip[r] = (weight == JackknifeWeight::equal || lens.removed_pairs[r]) && !std::isfinite(l[r]);
         }
         if (skip[r]) result.failed_regions.push_back(static_cast<int>(r));
@@ -110,12 +121,19 @@ JackknifeContributions difference(const Result &lens, const Result *random, bool
     counts.kish = kish(lens, skip, counts.active);
     if (matched) counts.random_kish = kish(*random, skip, counts.random_active);
     if (static_cast<int>(result.failed_regions.size()) > max_failed) return result;
-    const auto base = split || !random ? full(lens) : full(lens)-full(*random);
+    auto base = split || !random ? full(lens) : full(lens)-full(*random);
+    if (boost && !split) base *= boost->full;
     auto u = jackknife_contributions(base, l, lens, weight, max_failed).values;
     if (split && !u.empty()) {
         const auto v = jackknife_contributions(full(*random), q, *random, weight, max_failed).values;
         if (v.empty()) return result;
         for (std::size_t r = 0; r < k; ++r) u[r] -= v[r];
+        if (boost) {
+            const auto w = jackknife_contributions(0, modulation, lens, JackknifeWeight::equal, max_failed).values;
+            if (w.empty()) return result;
+            // Combine before the outer product to retain signal-count covariance.
+            for (std::size_t r = 0; r < k; ++r) u[r] = boost->full*u[r] + w[r];
+        }
     }
     result.values = std::move(u);
     return result;
@@ -123,11 +141,14 @@ JackknifeContributions difference(const Result &lens, const Result *random, bool
 } // namespace
 
 Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight,
-        int max_failed, const std::vector<Result> &random, bool matched, bool separate) {
+        int max_failed, const std::vector<Result> &random, bool matched, bool separate,
+        const std::vector<CountBoost> *boost) {
     const auto n = results.size();
     const auto nan = std::numeric_limits<double>::quiet_NaN();
     if ((!random.empty() && random.size() != n) || (matched && random.empty()))
         throw std::runtime_error("Inconsistent random catalog dimensions");
+    if (boost && (!matched || boost->size() != n))
+        throw std::runtime_error("Inconsistent count boost dimensions");
     const auto check = [regions](const Result &bin) {
         const auto k = static_cast<std::size_t>(regions);
         if (bin.tangential_replicas.size()!=k || bin.cross_replicas.size()!=k || bin.removed_pairs.size()!=k)
@@ -144,8 +165,11 @@ Covariance jackknife_covariance(std::vector<Result> &results, int regions, Jackk
             auto &bin = results[i];
             check(bin);
             if (matched) check(random[i]);
+            const auto *b = boost ? &(*boost)[i] : nullptr;
+            if (b && b->replicas.size() != static_cast<std::size_t>(regions))
+                throw std::runtime_error("Inconsistent count boost replica count");
             auto row = difference(bin, random.empty() ? nullptr : &random[i], matched, separate,
-                                  c, weight, max_failed, cov.coverage[c][i]);
+                                  c, weight, max_failed, cov.coverage[c][i], b);
             if (!c) cov.failed_regions[i] = std::move(row.failed_regions);
             auto &sigma = c ? bin.cross_sigma : bin.sigma;
             sigma = nan;
