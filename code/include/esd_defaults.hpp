@@ -23,6 +23,8 @@ inline constexpr double omega_b_h2 = 0.02237, spectral_index = 0.965, neutrino_m
 inline constexpr int n_r_bins = 12, n_jack = 400, pdf_bins = 4;
 inline constexpr int jackknife_max_failed = 0;
 inline constexpr double pdf_search_scale = 10.0;
+inline constexpr int pdf_sparse_max_pairs = 1000;
+inline constexpr double pdf_sparse_rise = 5.0;
 
 // DR9 positions are one-based for all three tables.
 inline const bcg::LensColumns lens_columns{
@@ -37,6 +39,13 @@ inline constexpr int selfcal_fd_bins = 21, selfcal_pdf_bins = 4, selfcal_min_cou
 inline constexpr double selfcal_search_scale = 10.0;
 inline constexpr double selfcal_fd_limit = 0.0015; // When the source FD cut is disabled.
 inline constexpr bcg::ShearCalibration calibration{0.0, 0.0, 0.0, 0.0}; // m1, m2, c1, c2
+
+// Flat coordinates in order log10(M180m), c, f_cen, selected R_sig ratio and b_h.
+inline constexpr std::array<double, 5> prior_min{12., 1., 0., 0., .3};
+inline constexpr std::array<double, 5> prior_max{16., 20., 1., 1., 10.};
+inline constexpr char rsig_prior[] = "r180m";
+inline constexpr bool offset_truncated = false;
+inline constexpr double offset_cutoff_sigma = 1.0;
 
 // Independent emcee ensembles, with steps counted per walker.
 inline constexpr int fit_walkers = 72, fit_steps = 10000, fit_burn = 1000;

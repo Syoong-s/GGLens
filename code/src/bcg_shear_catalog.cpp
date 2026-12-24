@@ -31,6 +31,17 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
     layout.columns.resize(header_columns.size());
     for (const auto &entry : mapped) layout.columns[entry.second].mapped = true;
     const auto resolve = [&](const std::string &key) { return require_column(mapped, key, path); };
+    const auto color = shear_columns.find("ext-color");
+    if (color != shear_columns.end() && !color->second.expression.empty()) {
+        layout.color = compile_header_expression(color->second.expression, [&](const std::string &name) {
+            const ColumnMappings input{{"ext-color", {name, std::nullopt}}};
+            const auto index = resolve_catalog_columns(path, input, header_columns,
+                static_cast<int>(header_columns.size()), false).at("ext-color");
+            auto &column = layout.columns[index];
+            column.mapped = column.expression_input = true;
+            return index;
+        });
+    }
     const auto assign = [&](const char *key, Field field) {
         const int index = resolve(key);
         auto &column = layout.columns[index];
@@ -45,7 +56,7 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
     if (use_pair_redshift_error || photoz) assign("ext-zp-err", Field::zp_err);
     if (photoz) {
         assign("ext-mag-i", Field::mag_i);
-        assign("ext-color", Field::color);
+        if (layout.color.empty()) assign("ext-color", Field::color);
     }
     if (cuts.ccd_cut_enabled()) assign("ext-ccd-num", Field::ccd_num);
     if (cuts.exposure_bar_enabled()) assign("ext-expo-num", Field::expo_num);
@@ -68,6 +79,8 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
     for (const auto &cut : cuts.expressions) {
         try {
             auto code = compile_cut_expression(cut.expression, [&](const std::string &key) {
+                if (key == "ext-color" && !layout.color.empty())
+                    return static_cast<int>(layout.columns.size());
                 const int index = resolve(key);
                 layout.columns[index].expression_input = true;
                 return index;
@@ -143,6 +156,7 @@ ShearLayout read_shear_layout(const std::string &first_path, const ShearColumns 
             layout.rules.push_back({{}, cut.low.value_or(-inf), cut.high.value_or(inf)});
     }
     broadcast_records(layout.columns, rank, comm);
+    broadcast_records(layout.color, rank, comm);
     for (auto &rule : layout.rules) broadcast_records(rule.code, rank, comm);
     return layout;
 }
@@ -156,7 +170,9 @@ void for_each_shear_row(const std::string &path, const ShearLayout &layout,
     std::ifstream in(path);
     if (!in) throw std::runtime_error("Cannot read shear catalog: " + path);
     in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
-    std::vector<double> values(layout.rules.empty() ? 0 : layout.columns.size());
+    // Reserve the slot after the physical columns for cuts on the computed color.
+    std::vector<double> values(layout.color.empty()
+        ? (layout.rules.empty() ? 0 : layout.columns.size()) : layout.columns.size()+1);
     std::vector<double> stack;
     std::string line;
     std::size_t lineno = 1;
@@ -164,6 +180,11 @@ void for_each_shear_row(const std::string &path, const ShearLayout &layout,
         ++lineno;
         ShearRow row;
         if (!parse_shear_values(line, row, layout, values, path, lineno)) continue;
+        if (!layout.color.empty()) {
+            double &color = row.values[Field::color];
+            if (!evaluate_expression(layout.color, values, stack, color) || !valid_catalog_value(color)) continue;
+            values.back() = color;
+        }
         row.passes_column_cuts = std::all_of(layout.rules.begin(), layout.rules.end(),
             [&](const auto &rule) { return evaluate_cut_expression(rule.code, values, stack, rule.low, rule.high); });
         visit(row);

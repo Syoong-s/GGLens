@@ -33,6 +33,7 @@ struct ShearLayout {
         bool expression_input = false;
     };
     std::vector<Column> columns;
+    std::vector<CutInstruction> color;
     std::vector<CutRule> rules;
 };
 

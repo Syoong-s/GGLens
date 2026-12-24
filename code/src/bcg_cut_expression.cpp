@@ -45,8 +45,9 @@ constexpr Function functions[] = {
 // ==========================================
 class CutCompiler {
 public:
-    CutCompiler(const std::string &text, const std::function<int(const std::string &)> &resolve)
-        : text_(text), resolve_(resolve) {}
+    CutCompiler(const std::string &text, const std::function<int(const std::string &)> &resolve,
+                bool use_headers = false)
+        : text_(text), resolve_(resolve), use_headers_(use_headers) {}
 
     // Compile one complete expression. Trailing tokens must also be consumed.
     std::vector<CutInstruction> compile() {
@@ -59,6 +60,7 @@ public:
 private:
     const std::string &text_;
     const std::function<int(const std::string &)> &resolve_;
+    bool use_headers_;
     std::vector<CutInstruction> code_;
     std::size_t pos_ = 0;
 
@@ -135,8 +137,8 @@ private:
             const auto end = text_.find('`', pos_);
             if (end == std::string::npos || end == pos_) fail("expected a backtick-quoted column key");
             const auto key = text_.substr(pos_, end - pos_);
-            if (key.size() <= 4 || (key.compare(0, 4, "int-") && key.compare(0, 4, "ext-") &&
-                                   key.compare(0, 4, "grp-")))
+            if (!use_headers_ && (key.size() <= 4 || (key.compare(0, 4, "int-") && key.compare(0, 4, "ext-") &&
+                                                     key.compare(0, 4, "grp-"))))
                 fail("column references must use their full int-*, ext-* or grp-* configuration key");
             code_.push_back({CutOp::column, resolve_(key)});
             pos_ = end + 1;
@@ -221,12 +223,17 @@ std::vector<CutInstruction> compile_cut_expression(
     return CutCompiler(expression, resolve_column).compile();
 }
 
+std::vector<CutInstruction> compile_header_expression(
+    const std::string &expression, const std::function<int(const std::string &)> &resolve_header) {
+    return CutCompiler(expression, resolve_header, true).compile();
+}
+
 // ==========================================
-// Function: evaluate_cut_expression
+// Function: evaluate_expression
 // Method: Evaluate one row with a reusable stack, rejecting invalid executed operations.
 // ==========================================
-bool evaluate_cut_expression(const std::vector<CutInstruction> &code, const std::vector<double> &values,
-                             std::vector<double> &stack, double low, double high) {
+bool evaluate_expression(const std::vector<CutInstruction> &code, const std::vector<double> &values,
+                         std::vector<double> &stack, double &result) {
     stack.clear();
     std::size_t pc = 0;
     while (pc < code.size()) {
@@ -260,6 +267,13 @@ bool evaluate_cut_expression(const std::vector<CutInstruction> &code, const std:
         }
         }
     }
-    return stack.back() >= low && stack.back() <= high;
+    result = stack.back();
+    return true;
+}
+
+bool evaluate_cut_expression(const std::vector<CutInstruction> &code, const std::vector<double> &values,
+                             std::vector<double> &stack, double low, double high) {
+    double value;
+    return evaluate_expression(code, values, stack, value) && value >= low && value <= high;
 }
 } // namespace bcg

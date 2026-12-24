@@ -32,7 +32,7 @@ The executable measures one group sample around one selected center and can fit 
 
 ## Build and runtime
 
-The Makefile in `code/` compiles C++17 with `mpicxx`. It uses `PYTHON_CONFIG --includes` and `PYTHON_CONFIG --ldflags --embed` from the same Python environment. The build converts `esd_nfw.py`, `esd_two_halo.py`, `esd_archive.py`, `esd_profiles.py`, `esd_plot.py`, and `esd_fit.py` into generated includes and links them through `libesd_fit.a`. Edit the Python files under `code/script/` and rebuild the executable to update the embedded modules.
+The Makefile in `code/` compiles C++17 with `mpicxx`. It uses `PYTHON_CONFIG --includes` and `PYTHON_CONFIG --ldflags --embed` from the same Python environment. The build converts `esd_nfw.py`, `esd_reduced_shear.py`, `esd_sampler.py`, `esd_systematics.py`, `esd_two_halo.py`, `esd_archive.py`, `esd_profiles.py`, `esd_plot.py`, and `esd_fit.py` into generated includes and links them through `libesd_fit.a`. Edit the Python files under `code/script/` and rebuild the executable to update the embedded modules.
 
 The fit bridge initializes isolated CPython only on ranks assigned an ensemble. It disables Python bytecode writes and signal-handler installation. The bridge adds `[fit] python-path` to the embedded search path when set. Use that setting for dependencies outside the linked environment.
 
@@ -52,6 +52,10 @@ mpirun -np "$SLURM_NTASKS" ./code/esd_bcg_mpi "/path/to/esd.ini"
 For builds using normal linker resolution, a mixed environment that reports `CXXABI_*` or `GLIBCXX_*` version errors can pass its compatible runtime to MPI ranks with `-x LD_PRELOAD="$CONDA_PREFIX/lib/libstdc++.so.6"`. Choose `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, and `MKL_NUM_THREADS=1` for MPI tasks allocated one CPU each.
 
 ## Validation cases
+
+For offset and sampling checks, build with `make -C code -j4`. Run `python3 code/tests/offset_sampling.py` and `python3 code/tests/measurement_options.py code/esd_bcg_mpi mpiexec` from the repository root. The first checks direct offset-angle integration, coordinate equivalence, bounds, two-mode sampling and independent-chain diagnostics. The second exercises the compiled program with synthetic catalogs on two and three MPI ranks, including sparse routing, global FD quantiles, fit options and archived plot labels.
+
+Local validation used GCC 15.2.0, Open MPI 5.0.10, Python 3.12.13, NumPy 2.3.5, SciPy 1.18.0, CAMB 1.6.5, emcee 3.1.6 and Matplotlib 3.11.0. If the fitting packages live in a separate directory, add it to `PYTHONPATH` and set `FQ_GGLENS_TEST_PYTHON_PATH` for embedded tests. For Linux production use a compatible C++17 compiler, MPI and Python with development headers and the same dependencies, then run `mpiexec -n "$SLURM_NTASKS" code/esd_bcg_mpi esd.ini` within a matching allocation.
 
 Run `make -C code test-catalogs` with an MPI installation that can launch four ranks. Set `MPIEXEC` and `MPIEXEC_FLAGS` for the local launcher. The test compares BCG, LWC, and NWC centers from DR9, reordered CSV, and catalogs that identify objects by data row number. It also exercises minimal NWC inputs, startup column errors, and cache invalidation.
 

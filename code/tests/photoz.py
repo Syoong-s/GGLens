@@ -63,8 +63,9 @@ def catalogs(root):
         path = root/f"inputs/sources{i}.dat"
         header, *rows = path.read_text().splitlines()
         # Equal contribution of two magnitude classes in each non-empty bin.
-        data = [header+" mag color err"]
-        data += [line+f" {24.25 if j%2 else 22.75} .8 .04" for j, line in enumerate(rows)]
+        data = [header+" mag color err bdf_mag_r"]
+        data += [line+f" {24.25 if j%2 else 22.75} .8 .04 {25.05 if j%2 else 23.55}"
+                 for j, line in enumerate(rows)]
         path.write_text("\n".join(data)+"\n")
     lenses = [f"{i/100},20,.35,.38,1,13.5" for i in range(2000)]
     (root/"lens.spec").write_text("lon,lat,z,ref,n,m\n"+"\n".join(lenses+[lenses[0]])+"\n")
@@ -102,6 +103,10 @@ def check(root, exe, launcher):
     run("cal", "measure", MEASURE+PHOTOZ)
     run("single", "measure", MEASURE+PHOTOZ, ranks=1)
     data, kernel = diagnostics("cal")
+    derived = MEASURE.replace("ext-color = `color`", "ext-color = `bdf_mag_r` - `mag`")
+    run("derived", "measure", derived+PHOTOZ, ranks=3)
+    np.testing.assert_allclose(diagnostics("derived")[0], data, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(diagnostics("derived")[1], kernel, rtol=1e-10)
     np.testing.assert_allclose(data, diagnostics("single")[0], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(kernel, diagnostics("single")[1], rtol=1e-10)
     good = data[:, 3] > 0
@@ -152,6 +157,51 @@ grp-richness = 7
     perfect = PHOTOZ.replace("lens.spec", "truth-lens.spec").replace("source.spec", "truth-source.spec")
     run("identity", "measure", MEASURE+perfect)
     np.testing.assert_allclose(diagnostics("identity")[1][:, 1:], 1., rtol=1e-11)
+
+    # A bright-class match exists only at a redshift absent in this radius
+    # bin. Its coarser cell at .9 has support from the neighbouring magnitude.
+    gap_settings = MEASURE.replace("inputs/shear.list", "inputs/gap.list") + perfect
+    (root/"inputs/gap.list").write_text("sources0.dat\nsources1.dat\ngap.dat\n")
+    header = (root/"inputs/sources0.dat").read_text().splitlines()[0]
+    extra = [f"{10.016+j*.00001} 0 .9 .01 .02 1 0 0 0 0 23.25 .8 .04 24.05" for j in range(96)]
+    (root/"inputs/gap.dat").write_text("\n".join([header]+extra)+"\n")
+    expected = data[0, 3]/(data[0, 3]+len(extra))
+    for name, zp in [("precut", .49), ("raked", .7)]:
+        (root/"audit.spec").write_text(truth_source.read_text()+f"110 -25 {zp} .7 23.25 .8 .04 11000\n")
+        settings = gap_settings.replace("truth-source.spec", "audit.spec").replace(
+            "mode = diagnose", "mode = diagnose\nsave-support = true")
+        run(name, "measure", settings)
+        base = root/name/"measurement"
+        table = base/"sample_photoz_coverage.dat"
+        assert "passes=10" in table.read_text().splitlines()[0]
+        coverage, d, initial, lost, lost_l, lost_s = np.loadtxt(
+            table, usecols=(6, 16, 24, 25, 26, 27))[0]
+        raw = expected if name=="precut" else 1.
+        np.testing.assert_allclose([coverage,d,initial,lost,lost_l,lost_s],
+                                   [expected,1.,raw,raw-expected,0.,raw-expected],atol=1e-10)
+        assert (base/"sample_photoz_support.dat").is_file()
+
+    # The two high-z reference rows share the initial coarse magnitude cell
+    # with real sources, but their fine magnitude class has zero target weight.
+    with truth_source.open("a") as stream:
+        for j, z in enumerate((1.44, 1.46)):
+            stream.write(f"{110+j} -25 {z} {z} 23.25 .8 .04 {11000+j}\n")
+    for name, fraction in [("tiny", 2.27427306e-6), ("combined", 1.2e-5)]:
+        rows = [header]
+        for j, z in enumerate((1.44, 1.46)):
+            response = data[0, 3]*beta(.35, .9)*fraction/(2*(1-fraction)*beta(.35, z))
+            rows.append(f"{10.016+j*.001} 0 {z} .01 .02 {response} 0 0 0 0 22.75 .8 .04 23.55")
+        (root/"inputs/gap.dat").write_text("\n".join(rows)+"\n")
+        run(name, "measure", gap_settings)
+        qc, nodes = diagnostics(name)
+        raw_cov, missing = np.loadtxt(root/name/"measurement/sample_photoz_coverage.dat",
+                                      usecols=(22, 23))[0]
+        np.testing.assert_allclose([raw_cov, missing, qc[0, 6]], [1., fraction, 1-fraction], rtol=1e-9)
+        np.testing.assert_allclose(qc[1:, 16], good[1:], atol=1e-11)
+        if name == "tiny":
+            np.testing.assert_allclose(qc[0, 16], 1., atol=1e-11, rtol=0)
+        else:
+            assert qc[0, 16] == 0 and not np.any(nodes[:, 0] == 1)
     # Exercise the version-8 FD extension and random replicas in the same snapshot.
     for part in range(2):
         path = root/f"inputs/sources{part}.dat"
@@ -179,6 +229,10 @@ grp-richness = 7
     run("raw", "fit", APPLY+FIT_SETTINGS, error="Missing photo-z kernel")
     run("risk", "fit", APPLY+FIT_SETTINGS, error="Photo-z selection risk")
     run("limited", "fit", APPLY+FIT_SETTINGS, error="Insufficient photo-z")
+    run("combined", "fit", APPLY+FIT_SETTINGS, error="Insufficient photo-z")
+    run("raked", "fit", APPLY+FIT_SETTINGS, error="Insufficient photo-z")
+    run("tiny", "fit", APPLY.replace("mode = apply", "mode = apply\nmin-pair-coverage = 1")
+        +FIT_SETTINGS, error="Insufficient photo-z")
     run("cal", "fit", APPLY.replace("mode = apply", "mode = apply\nmin-neff-source = 6401")
         +FIT_SETTINGS, error="Insufficient photo-z")
     run("cal", "fit", APPLY+FIT_SETTINGS)

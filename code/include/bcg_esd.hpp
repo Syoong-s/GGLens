@@ -57,6 +57,8 @@ struct Config {
     CosmologyParameters cosmology;
     int n_r_bins = defaults::n_r_bins, n_jack = defaults::n_jack, pdf_bins = defaults::pdf_bins;
     double pdf_search_scale = defaults::pdf_search_scale;
+    int pdf_sparse_max_pairs = defaults::pdf_sparse_max_pairs;
+    double pdf_sparse_rise = defaults::pdf_sparse_rise;
     std::optional<JackknifeWeight> jackknife_weight;
     int jackknife_max_failed = defaults::jackknife_max_failed;
     int memory_mib = defaults::memory_mib;
@@ -72,6 +74,10 @@ struct Config {
     int fit_profile_draws = defaults::fit_profile_draws;
     bool hartlap_correction = defaults::hartlap_correction;
     FitRange fit_range;
+    std::array<double, 5> prior_min = defaults::prior_min, prior_max = defaults::prior_max;
+    std::string rsig_prior = defaults::rsig_prior;
+    bool offset_truncated = defaults::offset_truncated;
+    double offset_cutoff_sigma = defaults::offset_cutoff_sigma;
     std::string hartlap_count = "regions", random_covariance = "separate";
     std::string boost_mode = "off", boost_response_file;
     std::string concentration_prior = "off", halo_bias_prior = "off", halofit_version = "original";

@@ -10,6 +10,7 @@
 #include "esd_archive_source.inc"
 #include "esd_systematics_source.inc"
 #include "esd_profiles_source.inc"
+#include "esd_sampler_source.inc"
 #include "esd_fit_source.inc"
 
 namespace bcg_esd {
@@ -165,6 +166,14 @@ FitBackend::FitBackend(const Config &cfg) : runtime_(std::make_unique<Runtime>()
     if (cfg.stage != Stage::pull) {
         load_module("esd_two_halo", esd_two_halo_source);
         load_module("esd_reduced_shear", esd_reduced_shear_source);
+        const auto lower = as_list({cfg.prior_min.begin(), cfg.prior_min.end()});
+        const auto upper = as_list({cfg.prior_max.begin(), cfg.prior_max.end()});
+        const auto fit = checked(Py_BuildValue("{s:O,s:O,s:s,s:O,s:d}",
+            "prior_min", lower.get(), "prior_max", upper.get(), "rsig_prior", cfg.rsig_prior.c_str(),
+            "offset_truncated", cfg.offset_truncated ? Py_True : Py_False,
+            "offset_cutoff_sigma", cfg.offset_cutoff_sigma));
+        if (PyDict_Update(runtime_->options.get(), fit.get()) != 0) checked(nullptr);
+        load_module("esd_sampler", esd_sampler_source);
         runtime_->module = load_module("esd_fit", esd_fit_source);
     }
 }

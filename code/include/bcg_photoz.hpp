@@ -13,10 +13,11 @@ struct PhotozCatalog {
 struct PhotozConfig {
     bool enabled = false;
     std::string mode = "diagnose", selection = "unknown", method = "rake";
-    int passes = 3;
+    int passes = 10;
+    bool save_support = false;
     double min_coverage = 0.95, min_lens = 1000, min_source = 3000;
     PhotozCatalog lens, source;
-    std::string coverage_path, weights_path, kernel_path;
+    std::string coverage_path, weights_path, kernel_path, support_path;
 };
 constexpr int photoz_nodes = 33;
 struct PhotozBin {
@@ -31,6 +32,7 @@ struct PhotozResult {
 };
 struct PhotozIndex {
     std::array<int, 3> axis{};
+    std::uint32_t slot = 0;
     bool covered = false;
     std::array<int,4> cell{};
 };

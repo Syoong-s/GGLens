@@ -20,7 +20,12 @@ def read_table(text, kind):
 class HaloPrior:
     """A normalized truncated lognormal in linear c180m or b_h, conditional on logM,z."""
 
-    def __init__(self, text, kind, redshift, omega_m, h):
+    # ==========================================
+    # Function: __init__
+    # Method: Normalize an explicitly requested legacy calibration inside the configured bounds.
+    # ==========================================
+    def __init__(self, text, kind, redshift, omega_m, h, lower=(12., 1., 0., 0., .3),
+                 upper=(16., 20., 1., 1., 10.)):
         table, self.info = read_table(text, kind)
         if (table.get("mass") != "M180m" or table.get("unit") != "Msun/h"
                 or not np.allclose([table["omega_m"], table["h"]], [omega_m, h], rtol=1e-7, atol=0)):
@@ -30,8 +35,8 @@ class HaloPrior:
         for grid in (z, mass):
             if grid.ndim != 1 or len(grid) < 2 or not np.isfinite(grid).all() or np.any(np.diff(grid) <= 0):
                 raise ValueError("Expected strictly increasing finite prior grids")
-        if not z[0] <= redshift <= z[-1] or mass[0] > 12 or mass[-1] < 16:
-            raise ValueError("Prior table must cover the lens redshift and full log mass range [12,16]")
+        if not z[0] <= redshift <= z[-1] or mass[0] > lower[0] or mass[-1] < upper[0]:
+            raise ValueError("Prior table must cover the lens redshift and full log mass range selected for the fit")
         self.mass = mass
         self.info.update(mass="M180m", unit="Msun/h", z=redshift, omega_m=omega_m, h=h)
         for column in ("median", "sigma_ln"):
@@ -44,7 +49,10 @@ class HaloPrior:
             setattr(self, column, values)
         self.info.update(log10_mass=mass.tolist(), ln_median=self.median.tolist(),
                          sigma_ln=self.sigma_ln.tolist())
-        self.index, self.lo, self.hi = (1, 1., 20.) if kind == "concentration" else (4, .3, 10.)
+        self.index = 1 if kind == "concentration" else 4
+        self.lo, self.hi = lower[self.index], upper[self.index]
+        if self.lo <= 0:
+            raise ValueError("Calibrated lognormal priors require positive lower bounds")
         if np.any((self.median < np.log(self.lo)) | (self.median > np.log(self.hi))):
             raise ValueError("Prior median outside the hard parameter bounds")
 

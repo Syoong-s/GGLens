@@ -27,12 +27,24 @@ test-stages: $(TARGET)
 test-photoz: $(TARGET)
 	$(PYTHON) tests/photoz.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
 
+$(BUILD_DIR)/des_source_sample: script/des_source_sample.cpp $(SELECTION_OBJECTS) Makefile GNUmakefile
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) -Iinclude -o $@ $< $(SELECTION_OBJECTS) $(LDLIBS)
+
+test-des-sources: $(BUILD_DIR)/des_source_sample
+	$(PYTHON) tests/des_sources.py
+
+$(BUILD_DIR)/dr8_richness: script/dr8_richness.cpp | $(BUILD_DIR)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
+
+test-dr8-lenses: $(BUILD_DIR)/dr8_richness
+	$(PYTHON) tests/dr8_reference.py $<
+
 test-systematics: $(TARGET)
 	$(PYTHON) tests/systematics.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
 
 clean: clean-tests
 
 clean-tests:
-	rm -f $(CATALOG_TEST) $(SELECTION_TEST)
+	rm -f $(CATALOG_TEST) $(SELECTION_TEST) $(BUILD_DIR)/des_source_sample $(BUILD_DIR)/dr8_richness
 
-.PHONY: test-photoz test-catalogs test-search-and-cuts test-stages test-systematics clean-tests
+.PHONY: test-photoz test-des-sources test-dr8-lenses test-catalogs test-search-and-cuts test-stages test-systematics clean-tests

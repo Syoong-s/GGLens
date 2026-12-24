@@ -93,6 +93,14 @@ With random subtraction enabled, the table reports the real-minus-random ESD. In
 
 Legacy version 2 measurements are usable with an explicit uncorrected fit. Legacy version 3 fit archives remain readable by `pull` as historical uncorrected results. A corrected fit needs a new measurement with valid saved response coefficients. The eight data columns are unchanged: `ESD_meas` remains the measured PDF-SYM proxy, while correction is applied to the model. Response coefficients and the saved fit mode appear in comment lines.
 
+## Independent ensemble checks
+
+`load_fit` returns a chain whose `parameters` property names its five sampling coordinates. The fourth is `R_sig_over_r180m` for older archives and may be `R_sig_over_rs` for new fits. The `systematics` metadata records the selected ratio, limits and offset law. `pull` uses those saved values to label the posterior and annotate the ESD table.
+
+New fits save `chain.metadata["sampler"]`. The `traces` entries report rank-normalized split and folded $\hat R$, effective sample sizes (ESS) and ensemble means for each coordinate and log posterior. They also compare the fractions of walkers in the lower and upper 5% tails at each step. The time series consist of independent ensembles summarized per step. Their ESS counts effective ensemble steps. The original acceptance and autocorrelation array remains available.
+
+The console and table give `max_rhat`, `min_ess` and a status. `insufficient` means fewer than two ensembles or fewer than eight retained steps. `review` flags constant traces, $\hat R>1.01$, ESS below 1000, an invalid autocorrelation time or fewer than 50 autocorrelation times. Inspect `warnings` for the reason. A status of `ok` cannot exclude a mode missed by all ensembles.
+
 ## Reduced-shear diagnostic samples
 
 `[measurement] reduced-shear-diagnostics = true` creates a unique directory such as `measurement/ESD_results_measurement_response_diagnostics.Abc123/`. The log prints its full path. Old diagnostic directories are preserved, so a later measurement with the same output prefix cannot confuse old failed-bin records with a new valid response.

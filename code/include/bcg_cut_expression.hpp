@@ -36,6 +36,10 @@ struct CutRule {
 
 std::vector<CutInstruction> compile_cut_expression(
     const std::string &expression, const std::function<int(const std::string &)> &resolve_column);
+std::vector<CutInstruction> compile_header_expression(
+    const std::string &expression, const std::function<int(const std::string &)> &resolve_header);
+bool evaluate_expression(const std::vector<CutInstruction> &code, const std::vector<double> &values,
+                         std::vector<double> &stack, double &result);
 bool evaluate_cut_expression(const std::vector<CutInstruction> &code, const std::vector<double> &values,
                              std::vector<double> &stack, double low, double high);
 } // namespace bcg

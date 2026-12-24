@@ -23,6 +23,16 @@ CURVE_HEADER = struct.Struct("<8sI32s5I")
 PARAMETERS = ("log10_M180m", "concentration", "f_cen", "R_sig_over_r180m", "b_h")
 
 
+# ==========================================
+# Function: parameter_names
+# Method: Describe the actual sampling coordinate while preserving older r180m archives.
+# ==========================================
+def parameter_names(rsig_prior):
+    if rsig_prior not in ("rs", "r180m"):
+        raise ValueError("rsig-prior must be rs or r180m")
+    return (*PARAMETERS[:3], "R_sig_over_"+rsig_prior, PARAMETERS[4])
+
+
 def read_exact(stream, count):
     if count > os.fstat(stream.fileno()).st_size - stream.tell():
         raise ValueError(f"Truncated fit archive: {stream.name}")
@@ -96,6 +106,14 @@ class ChainArchive:
     jackknife_weight: int
     metadata: dict = field(default_factory=lambda: {"reduced_shear": {"order": 0}})
     version: int = VERSION
+
+    # ==========================================
+    # Function: parameters
+    # Method: Return the column names associated with this saved chain.
+    # ==========================================
+    @property
+    def parameters(self):
+        return parameter_names(self.metadata.get("systematics", {}).get("rsig_prior", "r180m"))
 
     @cached_property
     def starts(self):
@@ -309,7 +327,7 @@ def save_fit(archive, samples, diagnostics, curves, context):
     source_id, burn, seed = (context[key] for key in ("measurement_id", "burn_in", "seed"))
     source = os.path.relpath(context["measurement_path"], archive.parent)
     metadata = {"reduced_shear": context.get("reduced_shear", {"order": 0})}
-    for key in ("hartlap", "jackknife_max_failed", "separate", "systematics", "fit_statistics", "radius_selection"):
+    for key in ("hartlap", "jackknife_max_failed", "separate", "systematics", "fit_statistics", "radius_selection", "sampler"):
         if key in context:
             metadata[key] = context[key]
     chain = ChainArchive(b"", source_id, source, context["title"], shape, burn, seed, mask,

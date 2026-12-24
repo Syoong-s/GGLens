@@ -170,12 +170,17 @@ def posterior_percentiles(samples, weights):
                     high - (high - low)*(1 - fraction))
 
 
-def render_posterior(samples, weights, path):
+# ==========================================
+# Function: render_posterior
+# Method: Label the marginal and joint distributions with the archived offset coordinate.
+# ==========================================
+def render_posterior(samples, weights, path, rsig_prior="r180m"):
     import matplotlib
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
 
-    labels = (r"$\log_{10} M_{180m}$", r"$c$", r"$f_{\rm cen}$", r"$R_{\rm sig}/r_{180m}$", r"$b_h$")
+    offset = r"$R_{\rm sig}/r_s$" if rsig_prior == "rs" else r"$R_{\rm sig}/r_{180m}$"
+    labels = (r"$\log_{10} M_{180m}$", r"$c$", r"$f_{\rm cen}$", offset, r"$b_h$")
     size = len(labels)
     edges = [np.histogram_bin_edges(values, bins=36) for values in samples]
     fig, axes = plt.subplots(size, size, figsize=(10.5, 10))
@@ -292,6 +297,16 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
                            f"random_covariance={context['audit']['random_covariance']} "
                            f"halofit={settings.get('halofit_version', 'original')} "
                            f"boost={boost} table_signal={signal}\n")
+        if "rsig_prior" in settings:
+            annotation += (f"# offset_truncated={str(settings['offset_truncated']).lower()} "
+                           f"offset_cutoff_sigma={settings['offset_cutoff_sigma']:.17g} "
+                           f"rsig_prior={settings['rsig_prior']}\n")
+            for name, lo, hi in zip(chain.parameters, settings["prior_min"], settings["prior_max"]):
+                annotation += f"# fit_bound {name} {lo:.17g} {hi:.17g}\n"
+        if "sampler" in chain.metadata:
+            sampler = chain.metadata["sampler"]
+            annotation += (f"# ensemble_check={sampler['status']} max_rhat={sampler['max_rhat']} "
+                           f"min_ess={sampler['min_ess']}\n")
         if "minima" in hartlap:
             n, active, kish = hartlap["minima"]
             annotation += f"# minimum_regions={n:g} minimum_active={active:g} minimum_kish={kish:.17g}\n"
@@ -312,7 +327,7 @@ def publish_saved_fit(saved, paths, radii, measured, covariance, context, table)
                 title += " (boost corrected)"
         staged["table"].write_bytes(table+annotation.encode("utf-8"))
         render_fit(radii, measured, covariance, profiles, chi2, dof, staged["esd"], title)
-        render_posterior(chain.states[:5], chain.weights, staged["posterior"])
+        render_posterior(chain.states[:5], chain.weights, staged["posterior"], settings.get("rsig_prior", "r180m"))
         if "fd" in staged:
             render_fd_test(staged["fd"], **context["fd"])
         with lock_directory(destinations["table"].parent, fcntl.LOCK_EX):

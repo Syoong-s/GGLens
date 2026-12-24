@@ -1,5 +1,6 @@
 #include "bcg_jackknife.hpp"
 #include "bcg_pdf_sym.hpp"
+#include <iostream>
 #include <map>
 #include <tuple>
 
@@ -79,14 +80,68 @@ std::array<std::vector<PdfSearchInterval>, 2> replica_intervals(const PairStore 
     return intervals;
 }
 
-enum class Phase { bracket, shrink, fit, done };
+constexpr int sparse_points = 193;
+static_assert(sparse_points <= fine_trial_points, "Sparse search exceeds PDF histogram budget");
+enum class Phase { bracket, shrink, local, fit, done };
 struct Search {
     double lo = 0, hi = 0;
     Phase phase = Phase::done;
     ReplicaFit result;
     int expansions = 0, contractions = 0;
 
-    void update(const std::vector<double> &grid, const std::vector<double> &cost) {
+    bool multiple_minima = false;
+
+    // ==========================================
+    // Function: localize
+    // Method: Use a smoothed grid to locate the connected minimum and resolve both crossings.
+    // ==========================================
+    void localize(const std::vector<double> &grid, const std::vector<double> &cost, double rise) {
+        constexpr int last = sparse_points - 1;
+        auto smooth = cost;
+        for (int i = 1; i < last; ++i)
+            smooth[i] = 0.25*(cost[i-1] + 2*cost[i] + cost[i+1]);
+        const int k = static_cast<int>(std::min_element(smooth.begin(), smooth.end()) - smooth.begin());
+        const double threshold = smooth[k] + rise;
+        int left = k, right = k;
+        while (left > 0 && smooth[left] < threshold) --left;
+        while (right < last && smooth[right] < threshold) ++right;
+        for (int i = 0; i <= last; ++i)
+            if ((i < left || i > right) && smooth[i] < threshold) multiple_minima = true;
+
+        const bool expand_left = left == k || smooth[left] < threshold;
+        const bool expand_right = right == k || smooth[right] < threshold;
+        if (expand_left || expand_right) {
+            if (++expansions > 4) {
+                result.status = PdfStatus::unbracketed;
+                phase = Phase::done;
+                return;
+            }
+            const double span = hi - lo;
+            if (expand_left) lo -= span;
+            if (expand_right) hi += span;
+        } else if (right - left >= 24) {
+            lo = grid[left];
+            hi = grid[right];
+            phase = Phase::fit;  // Recompute all 200 raw costs on this interval.
+            return;
+        } else {
+            const int pad = std::max(3, (right - left)/2);
+            lo = grid[std::max(0, left - pad)];
+            hi = grid[std::min(last, right + pad)];
+        }
+        const double mid = lo + 0.5*(hi-lo);
+        if (++contractions >= 12 || !(std::isfinite(hi-lo) && lo < mid && mid < hi)) {
+            result.status = PdfStatus::invalid_curve;
+            phase = Phase::done;
+        }
+    }
+
+    // ==========================================
+    // Function: update
+    // Method: Advance one search while sharing final vertex checks between solvers.
+    // ==========================================
+    void update(const std::vector<double> &grid, const std::vector<double> &cost, double sparse_rise) {
+        if (phase == Phase::local) return localize(grid, cost, sparse_rise);
         if (phase == Phase::bracket) {
             const auto interior = *std::min_element(cost.begin()+1, cost.end()-1);
             // An interior minimum with both edges above it brackets the signal.
@@ -125,12 +180,16 @@ struct Search {
     }
 };
 
+// ==========================================
+// Function: trials
+// Method: Match the trial grid to the current search phase.
+// ==========================================
 std::vector<double> trials(Phase phase, double lo, double hi) {
     if (phase == Phase::shrink) {
         const double mid = lo + 0.5*(hi-lo);
         return {lo + 0.5*(mid-lo), mid, mid + 0.5*(hi-mid)};
     }
-    const int n = phase == Phase::bracket ? 9 : fine_trial_points;
+    const int n = phase == Phase::bracket ? 9 : (phase == Phase::local ? sparse_points : fine_trial_points);
     std::vector<double> grid(n);
     for (int i = 0; i < n; ++i) grid[i] = lo + (hi-lo)*i/(n-1);
     return grid;
@@ -142,7 +201,9 @@ std::vector<double> trials(Phase phase, double lo, double hi) {
 // Method: Bracket, shrink, and fit a PDF-SYM curve for each seeded sample.
 // ==========================================
 std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
-    const std::vector<int> &labels, const ReplicaPdf &pdf, double search_scale, MPI_Comm comm) {
+    const std::vector<int> &labels, const ReplicaPdf &pdf, double search_scale, MPI_Comm comm,
+    double sparse_rise) {
+    const Phase start = sparse_rise > 0 ? Phase::local : Phase::bracket;
     const auto size = pdf.removed.size() + 1;
     const auto intervals = replica_intervals(pairs, labels, size, search_scale, comm);
     std::array<std::vector<Search>,2> states;
@@ -150,7 +211,7 @@ std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
         states[c].resize(size);
         for (std::size_t s = 0; s < size; ++s) if (!pdf.edges[c][s].empty()) {
             const auto &interval = intervals[c][s];
-            if (interval.valid) states[c][s] = {interval.lo, interval.hi, Phase::bracket, {}};
+            if (interval.valid) states[c][s] = {interval.lo, interval.hi, start, {}};
             else states[c][s].result.status = PdfStatus::invalid_curve;
         }
     }
@@ -179,7 +240,7 @@ std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
         for (std::size_t j = 0; j < jobs.size(); ++j) {
             const auto &job = jobs[j];
             for (std::size_t row = 0; row < job.slots.size(); ++row)
-                states[job.component][job.slots[row]].update(job.grid, costs[j][row]);
+                states[job.component][job.slots[row]].update(job.grid, costs[j][row], sparse_rise);
         }
     }
     std::array<std::vector<ReplicaFit>,2> fits;
@@ -187,6 +248,17 @@ std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
         for (std::size_t s = 0; s < size; ++s) {
             const auto source = s && pdf.removed[s-1] == 0 ? 0 : s;
             fits[c].push_back(states[c][source].result);
+        }
+    }
+    if (start == Phase::local) {
+        int rank = 0;
+        MPI_Comm_rank(comm, &rank);
+        if (!rank) {
+            std::cout << "  Sparse PDF-SYM rise=" << sparse_rise << ", disconnected minima (T/X)";
+            for (const auto &component : states)
+                std::cout << ' ' << std::count_if(component.begin(), component.end(),
+                    [](const Search &s) { return s.multiple_minima; });
+            std::cout << std::endl;
         }
     }
     return fits;

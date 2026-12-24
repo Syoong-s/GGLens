@@ -23,8 +23,7 @@ struct FdPdfFit {
     bool valid = false;
 };
 FdPdfFit selfcal_fd_pdf(const bcg::PairStore &store, int magnitude_bins, int min_count,
-                       double search_scale, const bcg::ScratchSpace &scratch,
-                       std::size_t sort_bytes, MPI_Comm comm, bool weighted = false);
+                       double search_scale, MPI_Comm comm, bool weighted = false);
 FdLineFit fit_selfcal_line(const std::vector<FdCalibrationPoint> &points);
 
 // ==========================================
@@ -33,7 +32,6 @@ FdLineFit fit_selfcal_line(const std::vector<FdCalibrationPoint> &points);
 // ==========================================
 class SelfCalibration {
     const Config &cfg_;
-    const bcg::ScratchSpace &scratch_;
     std::vector<double> edges_;
     std::array<std::vector<std::unique_ptr<bcg::PairStore>>, 2> cells_;
     std::array<std::vector<double>, 2> field_sum_, weight_sum_;

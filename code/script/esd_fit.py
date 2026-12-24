@@ -2,15 +2,15 @@
 
 import sys
 
-import emcee
 import numpy as np
 from scipy.linalg import solve_triangular
 
 from esd_systematics import HaloPrior, boost_calibration
-from esd_nfw import OffsetNfw, RHO_CRITICAL, halo_radius, nfw_esd, nfw_scales
+from esd_nfw import OffsetNfw, TruncatedOffsetNfw, RHO_CRITICAL, halo_radius, nfw_esd, nfw_scales
 from esd_two_halo import TwoHalo, nonlinear_correlation
 from esd_reduced_shear import ReducedShearProfile
-from esd_archive import PARAMETERS, save_fit
+from esd_archive import PARAMETERS, parameter_names, save_fit
+from esd_sampler import sample_ensemble, ensemble_diagnostics
 from esd_profiles import PhotozProjection, evaluate_profile_draws, stellar_profile
 
 LOWER = np.array([12.0, 1.0, 0.0, 0.0, 0.3])
@@ -26,15 +26,29 @@ class HaloModel:
     # Function: __init__
     # Method: Size the universal NFW template for the allowed masses, radii and concentrations.
     # ==========================================
-    def __init__(self, radius, stellar_mass, omega_m, correlation, reduced_shear=False):
+    def __init__(self, radius, stellar_mass, omega_m, correlation, reduced_shear=False,
+                 lower=LOWER, upper=UPPER, rsig_prior="r180m", cutoff=None):
         self.stellar_mass = stellar_mass
         self.mean_density = RHO_CRITICAL * omega_m
-        min_x = np.min(radius) * LOWER[1]/self.halo_radius(10**UPPER[0])
-        max_x = np.max(radius) * UPPER[1]/self.halo_radius(10**LOWER[0])
-        self.offset = OffsetNfw(min_x, max_x, UPPER[1]*UPPER[3])
-        self.reduced_shear = (ReducedShearProfile(min_x, max_x, UPPER[1]*UPPER[3], self.offset.min_sigma)
+        self.rsig_prior = rsig_prior
+        min_x = np.min(radius) * lower[1]/self.halo_radius(10.**upper[0])
+        max_x = np.max(radius) * upper[1]/self.halo_radius(10.**lower[0])
+        max_sigma = self.offset_width(upper[3], upper[1])
+        # Beyond 9 sigma the omitted probability is below 3e-18, the full kernel's integration limit.
+        truncated = None
+        if cutoff is not None and cutoff < 9.:
+            truncated = TruncatedOffsetNfw(min_x, max_x, max_sigma, cutoff, reduced_shear)
+        self.offset = truncated or OffsetNfw(min_x, max_x, max_sigma)
+        self.reduced_shear = (ReducedShearProfile(min_x, max_x, max_sigma, self.offset.min_sigma, truncated)
                               if reduced_shear else None)
         self.correlation = correlation
+
+    # ==========================================
+    # Function: offset_width
+    # Method: Map the sampled flat coordinate to the NFW table width R_sig/r_s.
+    # ==========================================
+    def offset_width(self, ratio, concentration):
+        return ratio if self.rsig_prior == "rs" else ratio*concentration
 
     # ==========================================
     # Function: halo_radius
@@ -48,18 +62,22 @@ class HaloModel:
     # Method: Return one array per physical component for a batch of locations in parameter space.
     # ==========================================
     def components(self, theta, r, two_halo):
-        log_mass, c, f_cen, eta, bias = np.atleast_2d(theta).T[:, :, None]
+        log_mass, c, f_cen, ratio, bias = np.atleast_2d(theta).T[:, :, None]
         mass = 10.0**log_mass
         r180 = self.halo_radius(mass)
         rs, normalization = nfw_scales(mass, c, r180)
         x = r/rs
         centered = nfw_esd(x)
-        off = self.offset.evaluate(x, eta*c, centered)
+        off = self.offset.evaluate(x, self.offset_width(ratio, c), centered)
         stellar = stellar_profile(r, self.stellar_mass)
         one = normalization*(f_cen*centered + (1-f_cen)*off)
         two = bias * two_halo.evaluate(r180)
         return np.broadcast_to(stellar, one.shape), one, two
 
+    # ==========================================
+    # Function: prediction
+    # Method: Share the requested offset law between ESD, reduced shear and domain checks.
+    # ==========================================
     def prediction(self, theta, r, two_halo, response, order):
         """Keep the original three mass components and add their joint reduced-shear correction."""
         stellar, one, two = self.components(theta, r, two_halo)
@@ -67,13 +85,14 @@ class HaloModel:
         result = dict(stellar=stellar, one=one, two=two, correction=zeros,
                       kappa=zeros, tail=zeros, first=zeros, second=zeros)
         if order:
-            log_mass, c, f_cen, eta, bias = np.atleast_2d(theta).T[:, :, None]
+            log_mass, c, f_cen, ratio, bias = np.atleast_2d(theta).T[:, :, None]
             mass = 10.0**log_mass
             r180 = self.halo_radius(mass)
             rs, normalization = nfw_scales(mass, c, r180)
             external_sigma = bias*two_halo.surface(r180)
+            width = self.offset_width(ratio, c)
             first, second, reference_sigma = self.reduced_shear.mixed_moments(
-                r/rs, eta*c, normalization, f_cen, one, external_sigma, stellar+two)
+                r/rs, width, normalization, f_cen, one, external_sigma, stellar+two)
             correction = response[:, 0]*first
             if order == 2:
                 correction = correction + response[:, 1]*second
@@ -82,7 +101,7 @@ class HaloModel:
             result.update(correction=correction, first=first, second=second,
                           kappa=domain_beta*reference_sigma,
                           tail=self.reduced_shear.tail_probability_bound(
-                              r/rs, eta*c, normalization, f_cen, external_sigma, domain_beta,
+                              r/rs, width, normalization, f_cen, external_sigma, domain_beta,
                               reference_sigma=reference_sigma))
         result["total"] = (stellar+one)+two+result["correction"]
         return result
@@ -118,10 +137,24 @@ class FitProblem:
                          "cross_null_test", "boost_mode", "halofit_version") if key in options}
         self.settings.update(camb_version=getattr(sys.modules.get("camb"), "__version__", None),
                              omega_m=omega_m, h=h, sigma8=sigma8, redshift=redshift)
+        self.lower = np.asarray(options.get("prior_min", LOWER), dtype=float)
+        self.upper = np.asarray(options.get("prior_max", UPPER), dtype=float)
+        if (self.lower.shape != (5,) or self.upper.shape != (5,) or
+                not np.all(np.isfinite([self.lower, self.upper])) or np.any(self.lower >= self.upper)
+                or self.lower[1] <= 0 or np.any(self.lower[2:] < 0) or self.upper[2] > 1):
+            raise ValueError("Invalid five-parameter prior bounds")
+        self.rsig_prior = options.get("rsig_prior", "r180m")
+        self.parameters = parameter_names(self.rsig_prior)
+        cutoff = float(options.get("offset_cutoff_sigma", 1.))
+        if not np.isfinite(cutoff) or cutoff <= 0:
+            raise ValueError("offset-cutoff-sigma must be finite and positive")
+        truncated = bool(options.get("offset_truncated", False))
+        self.settings.update(parameters=self.parameters, prior_min=self.lower.tolist(), prior_max=self.upper.tolist(),
+                             rsig_prior=self.rsig_prior, offset_truncated=truncated, offset_cutoff_sigma=cutoff)
         self.priors = []
         for kind in ("concentration", "halo_bias"):
             if options.get(kind):
-                prior = HaloPrior(options[kind], kind, redshift, omega_m, h)
+                prior = HaloPrior(options[kind], kind, redshift, omega_m, h, self.lower, self.upper)
                 self.priors.append(prior)
                 self.settings[kind] = prior.info
         self.dilution = None
@@ -149,7 +182,8 @@ class FitProblem:
             self.projection = PhotozProjection(self.r, self.photoz)
             self.settings.update(photoz_kernel=self.photoz, photoz_method="rake-qbeta-v1")
             domain = np.r_[domain, self.projection.radius]
-        self.model = HaloModel(domain, stellar_mass, omega_m, correlation, bool(reduced_shear_order))
+        self.model = HaloModel(domain, stellar_mass, omega_m, correlation, bool(reduced_shear_order),
+                               self.lower, self.upper, self.rsig_prior, cutoff if truncated else None)
         if self.projection is not None:
             self.projected_halo = TwoHalo(self.projection.radius, correlation, self.model.mean_density)
         self.two_halo = TwoHalo(self.r, correlation, self.model.mean_density)
@@ -195,9 +229,13 @@ class FitProblem:
         logdet = 2*np.log(np.diagonal(chol, axis1=1, axis2=2)).sum(axis=1)
         return np.sum(residual*residual, axis=1), logdet - self.base_logdet
 
+    # ==========================================
+    # Function: log_probability
+    # Method: Apply open bounds in the native sampling coordinates before computing any model.
+    # ==========================================
     def log_probability(self, theta):
         theta = np.asarray(theta)
-        in_prior = np.all((theta > LOWER) & (theta < UPPER), axis=1)
+        in_prior = np.all((theta > self.lower) & (theta < self.upper), axis=1)
         log_p = np.full(theta.shape[0], -np.inf)
         if np.any(in_prior):
             prediction = self.prediction(theta[in_prior])
@@ -213,39 +251,8 @@ class FitProblem:
 
 
 # ==========================================
-# Function: sample_ensemble
-# Method: Seed an independent emcee ensemble and return samples, log posterior, and diagnostics.
-# ==========================================
-def sample_ensemble(problem, walkers, steps, burn, seed, ensemble):
-    rng = np.random.default_rng(np.random.SeedSequence([seed, ensemble]))
-    sampler = emcee.EnsembleSampler(walkers, len(PARAMETERS), problem.log_probability, vectorize=True)
-    sampler.random_state = np.random.RandomState(rng.integers(2**32)).get_state()
-    initial = rng.uniform(LOWER, UPPER, size=(walkers, len(PARAMETERS)))
-    if problem.reduced_shear_order or problem.priors or problem.dilution is not None:
-        # Draw from the explicit weak-domain prior; never initialize walkers at -inf.
-        valid = np.isfinite(problem.log_probability(initial))
-        for _ in range(1000):
-            if np.all(valid):
-                break
-            initial[~valid] = rng.uniform(LOWER, UPPER, size=(np.count_nonzero(~valid), len(PARAMETERS)))
-            valid = np.isfinite(problem.log_probability(initial))
-        if not np.all(valid):
-            raise ValueError("Cannot initialize MCMC inside the reduced-shear weak domain; inspect radii and limits")
-    sampler.run_mcmc(initial, steps, progress=False)
-    chain = sampler.get_chain(discard=burn)
-    logp = sampler.get_log_prob(discard=burn)
-    if not np.all(np.isfinite(logp)):
-        raise ValueError("Non-finite MCMC log posterior in retained chain")
-    tau = (emcee.autocorr.integrated_time(chain, tol=0) if chain.shape[0] >= 8
-           else np.full(len(PARAMETERS), np.nan))
-    stats = np.r_[np.mean(sampler.acceptance_fraction), tau]
-    packed = np.concatenate((chain, logp[:, :, None]), axis=2)
-    return packed.astype(np.float64, copy=False).tobytes(), stats.astype(np.float64).tobytes()
-
-
-# ==========================================
-# Function: finish_fit
-# Method: Capture the retained chain and joint prediction draws for a later pull.
+# Function: reduced_shear_diagnostics
+# Method: Use the fitted offset width and conditional distribution in physical checks.
 # ==========================================
 def reduced_shear_diagnostics(problem, posterior, best_index):
     """Record conditional response noise and weak-domain checks without refitting the data."""
@@ -264,7 +271,7 @@ def reduced_shear_diagnostics(problem, posterior, best_index):
     noise_ratio = np.sqrt(np.maximum(variance, 0)/np.diag(problem.cov))
     finite_noise = noise_ratio[np.isfinite(noise_ratio)]
     best = posterior[best_index]
-    log_mass, c, fcen, eta, bias = best
+    log_mass, c, fcen, ratio, bias = best
     mass = 10.0**log_mass
     r180 = problem.model.halo_radius(mass)
     rs, normalization = nfw_scales(mass, c, r180)
@@ -275,7 +282,7 @@ def reduced_shear_diagnostics(problem, posterior, best_index):
         domain_beta = domain_beta[problem.projection.rows]
     stellar, one, two = problem.model.components(best, radius, two_halo)
     physical = problem.model.reduced_shear.diagnostics(
-        radius/rs, eta*c, normalization, fcen, one,
+        radius/rs, problem.model.offset_width(ratio, c), normalization, fcen, one,
         bias*two_halo.surface(r180), stellar+two, domain_beta)
     third_scale = np.abs(physical["third_physical_moment"])*domain_beta**3
     if problem.projection is not None:
@@ -322,10 +329,18 @@ def reduced_shear_diagnostics(problem, posterior, best_index):
     return diagnostics
 
 
+# ==========================================
+# Function: finish_fit
+# Method: Combine independent ensemble checks with the existing retained draws and fit statistics.
+# ==========================================
 def finish_fit(problem, chain_bytes, stats_bytes, shape, archive, context):
     ensembles, steps, walkers = shape
     chain = np.frombuffer(chain_bytes, dtype=np.float64).reshape((ensembles, steps, walkers, 6))
     stats = np.frombuffer(stats_bytes, dtype=np.float64).reshape((ensembles, 6))
+    diagnostics = ensemble_diagnostics(chain, stats, problem.parameters, context["burn_in"])
+    context = dict(context, sampler=diagnostics)
+    print(f"Independent ensembles: status={diagnostics['status']}, max R-hat={diagnostics['max_rhat']}, "
+          f"min ESS={diagnostics['min_ess']}", flush=True)
     flat = chain.reshape(-1, 6)
     best_index = int(np.argmax(flat[:, -1]))
     # Keep the uncalibrated path O(1) in extra memory even for long production chains.

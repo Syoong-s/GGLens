@@ -82,7 +82,7 @@ FdLineFit fit_selfcal_line(const std::vector<FdCalibrationPoint> &points) {
 // Method: Build equal-width FD bins and allocate their spools within the rank's memory quota.
 // ==========================================
 SelfCalibration::SelfCalibration(const Config &cfg, const bcg::ScratchSpace &scratch)
-    : cfg_(cfg), scratch_(scratch), edges_(static_cast<std::size_t>(cfg.selfcal_fd_bins)+1) {
+    : cfg_(cfg), edges_(static_cast<std::size_t>(cfg.selfcal_fd_bins)+1) {
     const double limit = cfg.fd_limit();
     const double width = 2 * limit / cfg.selfcal_fd_bins;
     for (int i = 0; i <= cfg.selfcal_fd_bins; ++i) edges_[i] = -limit + width * i;
@@ -130,6 +130,7 @@ bcg::ShearCalibration SelfCalibration::finish(MPI_Comm comm, std::array<FdLineFi
     int rank = 0; MPI_Comm_rank(comm, &rank);
     MPI_Allreduce(&local_selected_, &total_selected_, 1, MPI_INT64_T, MPI_SUM, comm);
     if (!total_selected_) throw std::runtime_error("Self-calibration has no selected all-R source rows");
+    if (!rank) std::cout << "Self-calibration: exact global FD quantiles, rows=" << total_selected_ << std::endl;
     std::array<std::vector<FdCalibrationPoint>, 2> points;
     for (auto &component : cells_) for (auto &cell : component) cell->finish();
     for (int component = 0; component < 2; ++component) {
@@ -145,7 +146,7 @@ bcg::ShearCalibration SelfCalibration::finish(MPI_Comm comm, std::array<FdLineFi
             if (point.count >= cfg_.selfcal_min_count) {
                 cell.prepare_scan(cfg_.memory_bytes()/4);
                 const auto fit = selfcal_fd_pdf(cell, cfg_.selfcal_pdf_bins, cfg_.selfcal_min_count,
-                    cfg_.selfcal_search_scale, scratch_, cfg_.memory_bytes()/8, comm, cfg_.selfcal_weight == "beta-sum");
+                    cfg_.selfcal_search_scale, comm, cfg_.selfcal_weight == "beta-sum");
                 point.status = fit.valid ? 0 : 2;
                 if (fit.valid) { point.value = fit.value; point.sigma = fit.sigma; }
             }

@@ -213,6 +213,8 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.reduced-shear-response", &c.reduced_shear_response},
         {"measurement.reduced-shear-diagnostics", &c.reduced_shear_diagnostics},
         {"measurement.pdf-search-scale", &c.pdf_search_scale},
+        {"measurement.pdf-sparse-max-pairs", &c.pdf_sparse_max_pairs},
+        {"measurement.pdf-sparse-rise", &c.pdf_sparse_rise},
         {"measurement.jackknife-weight", &c.jackknife_weight},
         {"measurement.jackknife-max-failed", &c.jackknife_max_failed},
         {"random_catalog.enabled", &c.random_catalog.enabled},
@@ -226,6 +228,7 @@ void apply_ini(Config &c, const std::string &text) {
         {"photoz_calibration.method", &pz.method},
         {"photoz_calibration.selection", &pz.selection},
         {"photoz_calibration.passes", &pz.passes},
+        {"photoz_calibration.save-support", &pz.save_support},
         {"photoz_calibration.min-pair-coverage", &pz.min_coverage},
         {"photoz_calibration.min-neff-lens", &pz.min_lens},
         {"photoz_calibration.min-neff-source", &pz.min_source},
@@ -287,6 +290,19 @@ void apply_ini(Config &c, const std::string &text) {
         {"cut.expo-bar-mltp", &c.cuts.expo_bar_mltp},
         {"cut.ccd-cut", &c.cuts.excluded_ccds},
         {"fit.input", &c.fit_input_path},
+        {"fit.offset-truncated", &c.offset_truncated},
+        {"fit.offset-cutoff-sigma", &c.offset_cutoff_sigma},
+        {"fit.rsig-prior", &c.rsig_prior},
+        {"fit.prior-logm-min", &c.prior_min[0]},
+        {"fit.prior-logm-max", &c.prior_max[0]},
+        {"fit.prior-c-min", &c.prior_min[1]},
+        {"fit.prior-c-max", &c.prior_max[1]},
+        {"fit.prior-fcen-min", &c.prior_min[2]},
+        {"fit.prior-fcen-max", &c.prior_max[2]},
+        {"fit.prior-rsig-min", &c.prior_min[3]},
+        {"fit.prior-rsig-max", &c.prior_max[3]},
+        {"fit.prior-bh-min", &c.prior_min[4]},
+        {"fit.prior-bh-max", &c.prior_max[4]},
         {"fit.walkers", &c.fit_walkers},
         {"fit.steps", &c.fit_steps},
         {"fit.burn-in", &c.fit_burn},
@@ -365,7 +381,14 @@ void apply_ini(Config &c, const std::string &text) {
         try {
             if (shear || external || grp) {
                 auto &mappings = grp ? file.mappings : c.shear_columns;
-                mappings.emplace(name, parse_column_mapping(value));
+                try {
+                    mappings.emplace(name, parse_column_mapping(value));
+                } catch (const std::invalid_argument &) {
+                    // Preserve simple selectors, including a name paired with a position.
+                    if (!external || name != "ext-color" || value.find('`') == std::string::npos) throw;
+                    bcg::compile_header_expression(value, [](const std::string &) { return 0; });
+                    mappings[name].expression = value;
+                }
                 continue;
             }
             if (expression) {
@@ -460,6 +483,8 @@ void validate_measurement_config(Config &c) {
         throw std::runtime_error("measurement.jackknife-max-failed must be at most n-jack - 2");
     if (!(std::isfinite(c.pdf_search_scale) && c.pdf_search_scale > 0.0))
         throw std::runtime_error("measurement.pdf-search-scale must be finite and positive");
+    if (c.pdf_sparse_max_pairs < 0 || !(c.pdf_sparse_rise > 0))
+        throw std::runtime_error("Require measurement.pdf-sparse-max-pairs >= 0 and pdf-sparse-rise > 0");
     if (c.selfcal_weight != "row" && c.selfcal_weight != "beta-sum")
         throw std::runtime_error("calibration.selfcal-weight must be row or beta-sum");
     if (!c.self_calibrate && c.selfcal_weight == "beta-sum")
@@ -499,6 +524,10 @@ void validate_measurement_config(Config &c) {
     }
 }
 
+// ==========================================
+// Function: validate_fit_config
+// Method: Check the fit selection, physical parameter domain and sampling bounds.
+// ==========================================
 void validate_fit_config(const Config &c) {
     const auto &range = c.fit_range;
     if (range.low.value_or(0) < 0 || (range.high && *range.high <= range.low.value_or(0)))
@@ -520,6 +549,17 @@ void validate_fit_config(const Config &c) {
     if (c.halofit_version != "original" && c.halofit_version != "takahashi" && c.halofit_version != "mead2020")
         throw std::runtime_error("fit.halofit-version must be original, takahashi or mead2020");
     if (c.stage == Stage::diagnose) return;
+    if (c.rsig_prior != "rs" && c.rsig_prior != "r180m")
+        throw std::runtime_error("fit.rsig-prior must be rs or r180m");
+    if (!(c.offset_cutoff_sigma > 0))
+        throw std::runtime_error("fit.offset-cutoff-sigma must be positive");
+    constexpr const char *names[] = {"logm", "c", "fcen", "rsig", "bh"};
+    for (std::size_t i = 0; i < c.prior_min.size(); ++i)
+        if (!(c.prior_min[i] < c.prior_max[i]))
+            throw std::runtime_error(std::string("fit.prior-") + names[i] + "-min must be below its maximum");
+    if (c.prior_min[1] <= 0 || c.prior_min[2] < 0 || c.prior_max[2] > 1 ||
+        c.prior_min[3] < 0 || c.prior_min[4] < 0)
+        throw std::runtime_error("Require positive c bounds, fcen within [0,1] and nonnegative rsig and bh bounds");
     if (c.reduced_shear_order < 0 || c.reduced_shear_order > 2 ||
         !(c.reduced_shear_max_kappa > 0 && c.reduced_shear_max_kappa <= 0.3) ||
         !(c.reduced_shear_max_tail > 0 && c.reduced_shear_max_tail <= 0.01))
@@ -566,6 +606,7 @@ void resolve_outputs(Config &c, int rank) {
             c.photoz.coverage_path = base + "coverage.dat";
             c.photoz.weights_path = base + "weights.dat";
             c.photoz.kernel_path = base + "kernel.dat";
+            if (c.photoz.save_support) c.photoz.support_path = base + "support.dat";
         }
         c.group_info_output = (measurement_dir / "group_info.dat").string();
         c.lens_bins_output = (measurement_dir / (stem + "_lens_bins.dat")).string();
@@ -612,6 +653,7 @@ void resolve_outputs(Config &c, int rank) {
                 require_distinct(c.photoz.coverage_path);
                 require_distinct(c.photoz.weights_path);
                 require_distinct(c.photoz.kernel_path);
+                if (c.photoz.save_support) require_distinct(c.photoz.support_path);
             }
             require_distinct(c.fd_points_output);
             require_distinct(c.group_info_output);

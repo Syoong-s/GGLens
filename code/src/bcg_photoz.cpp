@@ -5,6 +5,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <unordered_map>
 
 namespace bcg_esd {
 namespace {
@@ -49,26 +50,25 @@ struct Table {
     bool lens;
     const PhotozCatalog &cfg;
     std::vector<Spectrum> spec; // Rank zero only, one entry per independent object.
-    std::set<Cell> support;
+    // Slots enumerate possible fine cells within supported coarse cells.
+    // The deterministic keys let ranks sum responses without storing pairs.
+    std::map<Cell,std::uint32_t> slots;
+    std::vector<PhotozIndex> cells;
+    Vector counts;
     std::array<std::map<Label,int>,3> labels;
     Hist parent;
     int duplicates = 0;
+    double source_floor, error_factor;
 
-    bool eligible(double z, double a) const {
-        return inside(z,cfg.min_z,cfg.max_z) && (lens || inside(a,cfg.min_mag,cfg.max_mag));
+    bool eligible(double z, double a, double err=0) const {
+        return inside(z,cfg.min_z,cfg.max_z) &&
+               (lens || (z>source_floor+error_factor*err && inside(a,cfg.min_mag,cfg.max_mag)));
     }
     PhotozIndex lookup(const Cell &cell) const {
         PhotozIndex index;
         index.cell=cell;
-        if (!support.count(coarse(lens,cell))) return index;
-        const auto keys = axes(lens,cell);
-        for (int k=0;k<3;++k) {
-            const auto it = labels[k].find(keys[k]);
-            if (it==labels[k].end()) return index;
-            index.axis[k] = it->second;
-        }
-        index.covered = true;
-        return index;
+        const auto it=slots.find(cell);
+        return it==slots.end() ? index : cells[it->second];
     }
     void read(const Config &c) {
         std::string line;
@@ -109,7 +109,7 @@ struct Table {
             if (!(r>=0 && r<360 && std::abs(d)<=90 && z>0 && z<=5 && t>=0 && t<=5 &&
                   (!lens || t>0) && w>=0))
                 throw std::runtime_error("Invalid photo-z position, redshift or weight: "+cfg.path);
-            if (!w || !eligible(z,x) || (lens && (z<c.zmin || z>=c.zmax || x<c.mmin || x>=c.mmax))) continue;
+            if (!w || !eligible(z,x,e) || (lens && (z<c.zmin || z>=c.zmax || x<c.mmin || x>=c.mmax))) continue;
             const bool unique = id ? ids.insert(row.number<std::int64_t>(id)).second
                                    : positions.emplace(r,d).second;
             if (!unique) { ++duplicates; continue; }
@@ -119,18 +119,40 @@ struct Table {
             throw std::runtime_error("Cannot read any usable photo-z spectra from "+cfg.path);
     }
     Table(const Config &c, bool is_lens, MPI_Comm comm)
-        : lens(is_lens), cfg(is_lens?c.photoz.lens:c.photoz.source) {
+        : lens(is_lens), cfg(is_lens?c.photoz.lens:c.photoz.source),
+          source_floor(c.zmin+c.dzmin), error_factor(c.uses_pair_redshift_error()?c.dz_err_k:0.) {
         int rank=0;
         MPI_Comm_rank(comm,&rank);
         if (!rank) read(c);
         std::set<Cell> unique;
         for (const auto &s:spec) unique.insert(s.cell);
         const std::vector<Cell> present(unique.begin(),unique.end());
+        std::set<Cell> support;
         for (const auto &cell:bcg::allgather_rows(present,comm)) {
             support.insert(coarse(lens,cell));
             const auto keys=axes(lens,cell);
             for (int k=0;k<3;++k) labels[k].emplace(keys[k],int(labels[k].size()));
         }
+        const int nz=lens?2:5, nm=lens?1:2;
+        for (const auto &key:support) {
+            for (int i=0;i<nz;++i) for (int j=0;j<nm;++j) {
+                PhotozIndex idx;
+                idx.cell={key[0]*nz+i,key[1]*nm+j,key[2],key[3]};
+                const auto tags=axes(lens,idx.cell);
+                idx.covered=true;
+                for (int k=0;k<3;++k) {
+                    const auto it=labels[k].find(tags[k]);
+                    if (it==labels[k].end()) { idx.covered=false; break; }
+                    idx.axis[k]=it->second;
+                }
+                if (!idx.covered) continue;
+                if (cells.size()>=UINT32_MAX) throw std::runtime_error("Too many photo-z cells");
+                idx.slot=static_cast<std::uint32_t>(cells.size());
+                slots.emplace(idx.cell,idx.slot);
+                cells.push_back(idx);
+            }
+        }
+        counts.resize(cells.size());
         for (int k=0;k<3;++k) parent[k].resize(labels[k].size());
         for (auto &s:spec) s.index=lookup(s.cell);
     }
@@ -147,6 +169,7 @@ double total(const Vector &v) { return std::accumulate(v.begin(),v.end(),0.); }
 
 struct Balance {
     Vector weights;
+    std::vector<bool> supported;
     double neff=0, residual=0, max_weight=0, p95=0, p99=0;
     std::size_t active=0;
 };
@@ -190,6 +213,14 @@ Balance rake(const Table &table, const Hist &target, Vector w, int passes,
         return base;
     }());
     const auto after=marginals(table,w);
+    std::set<Cell> occupied;
+    for (std::size_t i=0;i<w.size();++i)
+        if (w[i]>0) occupied.insert(coarse(table.lens,table.spec[i].cell));
+    for (const auto &cell:table.cells) {
+        const auto &a=cell.axis;
+        result.supported.push_back(occupied.count(coarse(table.lens,cell.cell)) &&
+                                   after[0][a[0]]>0 && after[1][a[1]]>0 && after[2][a[2]]>0);
+    }
     for (int k=0;k<3;++k) {
         double tv=0;
         const double initial=total(before[k]);
@@ -240,13 +271,46 @@ struct Tail {
 
 struct Bin {
     Hist lens, source;
+    std::unordered_map<std::uint64_t,double> blocks;
     std::map<Cell,double> missing_lens, missing_source;
     Vector joint, stats=Vector(6); // total, L, S, joint, negative response, pairs
 };
-void project(const Table &l, const Table &s, const Balance &left, const Balance &right,
-             const Bin &bin, PhotozBin &out) {
+
+// Collapse overlaps at the pair level. A missing redshift combination takes
+// precedence over a simultaneous loss of support in any other attribute.
+struct SupportLoss {
+    double redshift=0, attributes=0, lens=0, source=0;
+};
+
+// Route sparse sums to rank zero one radial bin at a time. Bound the receive
+// buffer independently of the number of ranks and the size of the sky catalog.
+void collect_blocks(Bin &bin, int rank, MPI_Comm comm, std::size_t budget) {
+    struct Row { std::uint64_t key; double weight; };
+    int ranks=1;
+    MPI_Comm_size(comm,&ranks);
+    if (ranks==1) return;
+    const std::size_t chunk=std::max<std::size_t>(1,budget/(sizeof(Row)*ranks));
+    auto it=bin.blocks.begin();
+    std::uint64_t rounds=rank?(bin.blocks.size()+chunk-1)/chunk:0;
+    MPI_Allreduce(MPI_IN_PLACE,&rounds,1,MPI_UINT64_T,MPI_MAX,comm);
+    for (std::uint64_t i=0;i<rounds;++i) {
+        std::vector<std::vector<Row>> send(ranks);
+        if (rank) {
+            for (;it!=bin.blocks.end() && send[0].size()<chunk;++it)
+                send[0].push_back({it->first,it->second});
+        }
+        for (const auto &row:bcg::exchange_rows(send,comm)) bin.blocks[row.key]+=row.weight;
+    }
+    if (rank) bin.blocks.clear();
+}
+// Cumulative fraction of initially covered pair response, per radial bin.
+constexpr double max_missing_z_fraction = 1e-5;
+
+SupportLoss project(const Table &l, const Table &s, const Balance &left, const Balance &right,
+                    const Bin &bin, PhotozBin &out) {
     out.scales.fill(1);
-    if (!left.active || !right.active) return;
+    SupportLoss loss;
+    if (bin.stats[3]<=0) return loss;
     const auto ns=s.labels[0].size();
     std::vector<Tail> true_z(ns), observed(ns);
     for (bool truth:{false,true}) {
@@ -269,11 +333,26 @@ void project(const Table &l, const Table &s, const Balance &left, const Balance 
             if (bin.joint[start+j]>0)
                 denominator[start+j]+=left.weights[i]*observed[j].response(v.zp,v.cp);
     }
-    for (std::size_t k=0;k<denominator.size();++k) {
-        if (bin.joint[k]<=0) continue;
-        if (!(denominator[k]>0)) return; // Missing support after raking. Never fill from neighbours.
-        denominator[k]=(bin.joint[k]/bin.stats[3])/denominator[k];
+    // Raking can remove the last spectrum from an occupied redshift block.
+    // Count these blocks together, without imputing a response for any of them.
+    for (double d:denominator)
+        if (!std::isfinite(d) || d<0)
+            throw std::runtime_error("Invalid observed photo-z efficiency");
+    Vector retained(bin.joint.size());
+    for (const auto &[key,a]:bin.blocks) {
+        const auto il=key/s.cells.size(), is=key%s.cells.size();
+        const auto k=l.cells[il].axis[0]*ns+s.cells[is].axis[0];
+        const bool ok_l=left.supported[il], ok_s=right.supported[is];
+        if (!ok_l) loss.lens+=a;
+        if (!ok_s) loss.source+=a;
+        if (denominator[k]==0) loss.redshift+=a;
+        else if (!ok_l || !ok_s) loss.attributes+=a;
+        else retained[k]+=a;
     }
+    const double supported=total(retained);
+    if (loss.redshift>max_missing_z_fraction*bin.stats[3] || supported<=0) return loss;
+    for (std::size_t k=0;k<denominator.size();++k)
+        if (denominator[k]>0) denominator[k]=(retained[k]/supported)/denominator[k];
     constexpr int mid=photoz_nodes/2;
     std::array<double,photoz_nodes> log_sum{};
     for (std::size_t i=0;i<l.spec.size();++i) {
@@ -292,6 +371,7 @@ void project(const Table &l, const Table &s, const Balance &left, const Balance 
     }
     for (int j=0;j<photoz_nodes;++j)
         if (out.weights[j]>0) out.scales[j]=std::exp(log_sum[j]/out.weights[j]);
+    return loss;
 }
 
 void publish(const std::string &path,const std::string &text) {
@@ -334,7 +414,7 @@ PhotozCollector::PhotozCollector(const Config &cfg,const std::vector<bcg::Lens> 
         PhotozIndex idx;
         idx=t.lookup(features(true,l.z,l.log_mh,l.richness,0));
         idx.covered &= t.eligible(l.z,l.log_mh);
-        if (!rank && idx.covered) add(t.parent,idx,1.);
+        if (!rank && idx.covered) { add(t.parent,idx,1.); ++t.counts[idx.slot]; }
         state_->indices.push_back(idx);
     }
 }
@@ -343,8 +423,8 @@ PhotozIndex PhotozCollector::source(const bcg::Source &s) {
     auto &t=state_->sources;
     if (s.zp<=0 || s.zp_err<0) return {};
     auto idx=t.lookup(features(false,s.zp,s.mag_i,s.color,s.zp_err));
-    idx.covered &= t.eligible(s.zp,s.mag_i);
-    if (idx.covered) add(t.parent,idx,1.);
+    idx.covered &= t.eligible(s.zp,s.mag_i,s.zp_err);
+    if (idx.covered) { add(t.parent,idx,1.); ++t.counts[idx.slot]; }
     return idx;
 }
 void PhotozCollector::pair(int bin, int lens, const PhotozIndex &s, double response) {
@@ -363,6 +443,7 @@ void PhotozCollector::pair(int bin, int lens, const PhotozIndex &s, double respo
     add(b.lens,l,a);
     add(b.source,s,a);
     b.joint[l.axis[0]*state_->sources.labels[0].size()+s.axis[0]]+=a;
+    b.blocks[l.slot*state_->sources.cells.size()+s.slot]+=a;
 }
 bool PhotozBin::passes(const PhotozConfig &c) const {
     return coverage>=c.min_coverage && lens_neff+1e-8>=c.min_lens && source_neff+1e-8>=c.min_source &&
@@ -376,11 +457,14 @@ PhotozResult PhotozCollector::finish(MPI_Comm comm) {
     const auto &cfg=p.config.photoz;
     int rank=0;
     MPI_Comm_rank(comm,&rank);
-    for (auto *t:{&l,&s})
+    for (auto *t:{&l,&s}) {
+        reduce(t->counts,rank,comm);
         for (auto &v:t->parent) reduce(v,rank,comm);
+    }
     for (auto &b:p.bins) {
         reduce(b.stats,rank,comm);
         reduce(b.joint,rank,comm);
+        collect_blocks(b,rank,comm,p.config.memory_bytes()/16);
         for (auto *missing:{&b.missing_lens,&b.missing_source}) {
             struct Gap { Cell cell; double weight; };
             std::vector<Gap> local;
@@ -394,16 +478,36 @@ PhotozResult PhotozCollector::finish(MPI_Comm comm) {
     }
     PhotozResult result;
     if (rank) return result;
+    if (cfg.save_support) {
+        bcg::archive::publish(cfg.support_path,[&](const auto &temp) {
+            std::ofstream file(temp);
+            file.exceptions(std::ios::badbit|std::ios::failbit);
+            file<<std::setprecision(17)<<"# cell: side slot z a b error parent_count\n"
+                  "# pair: bin lens_slot source_slot absolute_response\n";
+            for (const auto *t:{&l,&s}) for (const auto &idx:t->cells) {
+                file<<(t->lens?"lens ":"source ")<<idx.slot;
+                for (int code:idx.cell) file<<' '<<code;
+                file<<' '<<t->counts[idx.slot]<<'\n';
+            }
+            for (std::size_t i=0;i<p.bins.size();++i)
+                for (auto [key,w]:p.bins[i].blocks)
+                    file<<i+1<<' '<<key/s.cells.size()<<' '<<key%s.cells.size()<<' '<<w<<'\n';
+            file.close();
+        });
+    }
     result.verified=cfg.selection=="verified";
     std::ostringstream qc,hist,kernel;
     for (auto *file:{&qc,&hist,&kernel}) *file<<std::setprecision(17);
-    qc<<"# photoz_v1 selection="<<cfg.selection<<" passes="<<cfg.passes
+    qc<<"# photoz_v3 selection="<<cfg.selection<<" passes="<<cfg.passes
+      <<" max_missing_z_fraction="<<max_missing_z_fraction
       <<" min_coverage="<<cfg.min_coverage<<" min_neff_lens="<<cfg.min_lens<<" min_neff_source="<<cfg.min_source
       <<" lens_spec="<<l.spec.size()<<" source_spec="<<s.spec.size()
       <<" duplicates_lens="<<l.duplicates<<" duplicates_source="<<s.duplicates<<"\n"
       <<"# bin r_min r_max pairs coverage_lens coverage_source coverage neff_lens neff_source "
         "active_lens active_source max_weight_lens max_weight_source residual_lens residual_source "
-        "negative_response_fraction D status p95_lens p99_lens p95_source p99_source\n";
+        "negative_response_fraction D status p95_lens p99_lens p95_source p99_source "
+        "coverage_before_projection missing_z_fraction coverage_initial lost_attributes "
+        "lost_lens lost_source total_response\n";
     hist<<"# bin side axis key1 key2 target unweighted_or_base raked\n";
     kernel<<"# bin chi_true_over_observed weight\n";
     auto parent = [&](const Table &t) {
@@ -419,12 +523,15 @@ PhotozResult PhotozCollector::finish(MPI_Comm comm) {
         const auto &stats=b.stats;
         if (!std::isfinite(stats[0])) throw std::runtime_error("Invalid photo-z response");
         auto frac=[&](int k) {return stats[0]>0?stats[k]/stats[0]:0.;};
-        v.coverage=frac(3);
         auto x=rake(l,b.lens,lw,cfg.passes,i+1,hist);
         auto y=rake(s,b.source,sw,cfg.passes,i+1,hist);
         v.lens_neff=x.neff;
         v.source_neff=y.neff;
-        project(l,s,x,y,b,v);
+        const auto loss=project(l,s,x,y,b,v);
+        auto share=[&](double a) {return stats[0]>0?a/stats[0]:0.;};
+        const double missing_z=stats[3]>0?std::min(1.,loss.redshift/stats[3]):0.;
+        const double before=std::max(0.,frac(3)-share(loss.attributes));
+        v.coverage=std::max(0.,before-share(loss.redshift));
         double d=0;
         for (int k=0;k<photoz_nodes;++k) {
             if (v.weights[k]>0) kernel<<i+1<<' '<<v.scales[k]<<' '<<v.weights[k]<<'\n';
@@ -435,7 +542,9 @@ PhotozResult PhotozCollector::finish(MPI_Comm comm) {
         qc<<i+1<<' '<<edges[i]<<' '<<edges[i+1]<<' '<<stats[5]<<' '<<frac(1)<<' '<<frac(2)<<' '
           <<v.coverage<<' '<<v.lens_neff<<' '<<v.source_neff<<' '<<x.active<<' '<<y.active<<' '
           <<x.max_weight<<' '<<y.max_weight<<' '<<x.residual<<' '<<y.residual<<' '<<frac(4)<<' '<<d<<' '<<status
-          <<' '<<x.p95<<' '<<x.p99<<' '<<y.p95<<' '<<y.p99<<'\n';
+          <<' '<<x.p95<<' '<<x.p99<<' '<<y.p95<<' '<<y.p99<<' '<<before<<' '<<missing_z
+          <<' '<<frac(3)<<' '<<share(loss.attributes)<<' '<<share(loss.lens)<<' '<<share(loss.source)
+          <<' '<<stats[0]<<'\n';
         for (auto *missing:{&b.missing_lens,&b.missing_source}) {
             if (missing->empty()) continue;
             const auto &[cell,value]=*std::max_element(missing->begin(),missing->end(),

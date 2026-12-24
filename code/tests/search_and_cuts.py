@@ -215,6 +215,17 @@ cut-tag = [`ext-comma-name`, 13, 13]
         mapped_settings = (COLUMNS.replace("int-g1 = `g1`", "int-g1 = `FQ_G1`")
                            + "int-flux = `Flux`\nint-area = `Area`\nint-SNR_F = `SNR`\nint-absent =\n")
         assert run(mapped_settings, mapped)["rows"] == [4, 0]
+        def color(expression):
+            return mapped_settings.replace("[external_columns]", "[external_columns]\next-color = " + expression)
+        select_color = "[cut]\ncut-color = [`ext-color`, 4, 5]\n"
+        assert run(color("`Flux`/`Area`"), mapped, ranks=3)["rows"] == [3, 0]
+        assert run(color("`Flux`/`Area`") + select_color, mapped, ranks=3)["rows"] == [2, 0]
+        assert run(color("max(`SNR`, 0) - `area`") + select_color, mapped)["rows"] == [2, 0]
+        assert run(color("`Area`, 12") + select_color, mapped)["rows"] == [3, 0]
+        run(color("`Missing` - `Area`"), mapped, error="Missing shear header 'Missing'")
+        run(color("`Flux` -"), mapped, error="expected an operand")
+        run(COLUMNS.replace("ext-ra = `ra`", "ext-ra = 1\next-color = `RA` - `zp`"),
+            duplicate, error="Ambiguous shear header 'RA'")
         assert run(mapped_settings + "[calibration]\ngf-lim = 0.0015\n", mapped)["rows"] == [0, 0]
         ccd = mapped_settings.replace("[external_columns]\n", "[external_columns]\next-ccd-num = `SNR`\n")
         assert run(ccd + "[cut]\nccd-cut = [8]\n", mapped)["rows"] == [2, 0]

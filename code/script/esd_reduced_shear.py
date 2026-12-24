@@ -14,7 +14,7 @@ import numpy as np
 from scipy.interpolate import NdBSpline, RectBivariateSpline
 from scipy.special import i0e, i1e, ive, roots_legendre
 
-from esd_nfw import nfw_esd, nfw_projection
+from esd_nfw import nfw_esd, nfw_projection, truncated_kernel
 
 
 def _offset_moments(x, sigma, order=2, points=96):
@@ -60,6 +60,35 @@ def _offset_moments(x, sigma, order=2, points=96):
     return j0.reshape((order+1,)+shape), j2.reshape((order+1,)+shape)
 
 
+# ==========================================
+# Function: truncated_probability
+# Method: Integrate the conditional offset PDF over the angular fraction inside a critical disk.
+# ==========================================
+def truncated_probability(x, sigma, radius, cutoff):
+    from scipy.integrate import quad
+
+    scale = sigma*cutoff
+    if radius >= x+scale:
+        return 1.
+    if radius <= x-scale:
+        return 0.
+    k2 = cutoff**2
+    norm = k2/(-np.expm1(-0.5*k2)) if k2 else 2.
+
+    # ==========================================
+    # Function: integrand
+    # Method: Weight each allowed offset circle by its fraction within the target radius.
+    # ==========================================
+    def integrand(u):
+        distance = scale*u
+        cosine = ((x-radius)*(x+radius)+distance**2)/(2*x*distance)
+        fraction = np.arccos(np.clip(cosine, -1., 1.))/np.pi
+        return norm*u*np.exp(-0.5*k2*u*u)*fraction
+
+    points = [p for p in (abs(x-radius)/scale, (x+radius)/scale) if 0 < p < 1]
+    return quad(integrand, 0., 1., points=points, epsabs=1.e-12)[0]
+
+
 class ReducedShearProfile:
     """Four universal offset tables; parameter evaluations only interpolate.
 
@@ -68,16 +97,24 @@ class ReducedShearProfile:
     zeroth-order model and its small-offset convention.
     """
 
-    def __init__(self, min_x, max_x, max_sigma, min_sigma=None):
-        self.min_sigma = min(0.005, min_x/20) if min_sigma is None else min_sigma
-        log_sigma = np.linspace(np.log(self.min_sigma), np.log(max_sigma), 128)
-        log_x = np.linspace(np.log(min_x/256), np.log(max_x*1.01), 640)
-        x = np.exp(log_x)
-        values = np.empty((4, log_sigma.size, log_x.size))
-        for i, sigma in enumerate(np.exp(log_sigma)):
-            j0, j2 = _offset_moments(x, sigma)
-            values[:, i] = (j0[1], j0[2], j2[1], j2[2])
-        tables = tuple(RectBivariateSpline(log_sigma, log_x, row) for row in values)
+    # ==========================================
+    # Function: __init__
+    # Method: Reuse the truncated ESD quadrature or build full-Gaussian moment tables.
+    # ==========================================
+    def __init__(self, min_x, max_x, max_sigma, min_sigma=None, truncated=None):
+        self.min_sigma = min(0.005, min_x/20, max_sigma/2) if min_sigma is None else min_sigma
+        self.cutoff = truncated.cutoff if truncated is not None else None
+        if truncated is not None:
+            tables = truncated.moment_tables
+        else:
+            log_sigma = np.linspace(np.log(self.min_sigma), np.log(max_sigma), 128)
+            log_x = np.linspace(np.log(min_x/256), np.log(max_x*1.01), 640)
+            x = np.exp(log_x)
+            values = np.empty((4, log_sigma.size, log_x.size))
+            for i, sigma in enumerate(np.exp(log_sigma)):
+                j0, j2 = _offset_moments(x, sigma)
+                values[:, i] = (j0[1], j0[2], j2[1], j2[2])
+            tables = tuple(RectBivariateSpline(log_sigma, log_x, row) for row in values)
         knots = tables[0].get_knots()
         shape = tuple(len(axis)-4 for axis in knots)
         coefficients = np.stack([table.get_coeffs().reshape(shape) for table in tables], axis=-1)
@@ -93,6 +130,10 @@ class ReducedShearProfile:
         self.inverse_surface = nfw_projection(inverse_radius)[0][::-1]
         self.inverse_radius = inverse_radius[::-1]
 
+    # ==========================================
+    # Function: offset_moments
+    # Method: Evaluate all four moments in the same coordinates as the ESD convolution.
+    # ==========================================
     def offset_moments(self, x, sigma, *, centered_surface=None, centered_delta=None):
         """Return dimensionless J0,1, J0,2, J2,1 and J2,2."""
         x, sigma = np.broadcast_arrays(np.asarray(x, dtype=float), np.asarray(sigma, dtype=float))
@@ -105,7 +146,8 @@ class ReducedShearProfile:
         result = np.array([f, f*f, d*f, d*f*f])
         active = sigma >= self.min_sigma
         if np.any(active):
-            locations = np.column_stack((np.log(sigma[active]), np.log(x[active])))
+            radius = x[active] if self.cutoff is None else x[active]/(sigma[active]*self.cutoff)
+            locations = np.column_stack((np.log(sigma[active]), np.log(radius)))
             # Match the original FITPACK boundary evaluation outside its knots;
             # this concerns interpolation coordinates, not convergence values.
             np.clip(locations, self.spline_lower, self.spline_upper, out=locations)
@@ -142,6 +184,10 @@ class ReducedShearProfile:
         t2 = h2+2*e*h1+e*e*one_delta+p*(s2+2*e*s1+e*e)
         return t1, t2, centered+e
 
+    # ==========================================
+    # Function: tail_probability_bound
+    # Method: Bound high-kappa probability including any conditional normalization and disk support.
+    # ==========================================
     def tail_probability_bound(self, x, sigma, normalization, f_cen,
                                external_sigma, beta_max, threshold=0.5, *, reference_sigma=None):
         """Cheap upper bound on the geometric fraction with kappa>=threshold.
@@ -186,10 +232,18 @@ class ReducedShearProfile:
         # overflows in an exponentially negligible, extremely narrow tail.
         finite_bessel = np.isfinite(bessel_bound)
         area_bound[finite_bessel] = np.minimum(area_bound[finite_bessel], bessel_bound[finite_bessel])
+        if self.cutoff is not None:
+            mass = -np.expm1(-0.5*self.cutoff**2)
+            area_bound = np.minimum(1., area_bound/mass) if mass else np.ones_like(xx)
+            area_bound[xx-radius >= self.cutoff*ss] = 0.
         area_bound[unknown] = 1.
         result[active] = fcen[active]*centered[active]+(1-fcen[active])*area_bound
         return result
 
+    # ==========================================
+    # Function: diagnostics
+    # Method: Use the same offset law for the third moment and the two high-kappa tails.
+    # ==========================================
     def diagnostics(self, x, sigma, normalization, f_cen, one_delta,
                     external_sigma, external_delta, beta_max):
         """Evaluate a third physical moment and high-kappa offset probabilities.
@@ -205,14 +259,31 @@ class ReducedShearProfile:
         x, sigma, a, fcen, e, p, beta_max = np.broadcast_arrays(
             x, sigma, normalization, f_cen, external_sigma, external_delta, beta_max)
         used_sigma = np.where(sigma >= self.min_sigma, sigma, 0.)
-        j0, j2 = _offset_moments(x, used_sigma, order=3, points=192)
         f, d = nfw_projection(x)[0], nfw_esd(x)
+        if self.cutoff is None:
+            j0, j2 = _offset_moments(x, used_sigma, order=3, points=192)
+            j03, j23 = j0[3], j2[3]
+        else:
+            j03, j23 = np.array(f**3), np.array(d*f**3)
+            active = np.flatnonzero(used_sigma)
+            for start in range(0, len(active), 128):
+                idx = active[start:start+128]
+                scale = used_sigma.flat[idx]*self.cutoff
+                y, w0, w2 = truncated_kernel(x.flat[idx]/scale, self.cutoff)
+                radius = y*scale[:, None]
+                power = nfw_projection(radius)[0]**3
+                j03.flat[idx] = (w0*power).sum(axis=1)
+                j23.flat[idx] = (w2*power*nfw_esd(radius)).sum(axis=1)
         s1, s2, h1, h2, centered = self._halo_moments(x, sigma, a, fcen)
-        s3 = a**3*(fcen*f**3+(1-fcen)*j0[3])
-        h3 = a**4*(fcen*d*f**3+(1-fcen)*j2[3])
+        s3 = a**3*(fcen*f**3+(1-fcen)*j03)
+        h3 = a**4*(fcen*d*f**3+(1-fcen)*j23)
         t3 = h3+3*e*h2+3*e*e*h1+e**3*one_delta+p*(s3+3*e*s2+3*e*e*s1+e**3)
         kappa_reference = beta_max*(centered+e)
 
+        # ==========================================
+        # Function: probability
+        # Method: Mix centered events with the full or conditional offset disk probability.
+        # ==========================================
         def probability(threshold):
             answer = np.array(kappa_reference >= threshold, dtype=float)
             for index in np.ndindex(x.shape):
@@ -231,7 +302,10 @@ class ReducedShearProfile:
                             lambda log_y: float(nfw_projection(np.array(np.exp(log_y)))[0])-target,
                             -40., 40.))
                     ss = used_sigma[index]
-                    offset_probability = ncx2.cdf((radius/ss)**2, 2, (x[index]/ss)**2)
+                    if self.cutoff is None:
+                        offset_probability = ncx2.cdf((radius/ss)**2, 2, (x[index]/ss)**2)
+                    else:
+                        offset_probability = truncated_probability(x[index], ss, radius, self.cutoff)
                 answer[index] = fcen[index]*answer[index]+(1-fcen[index])*offset_probability
             return answer
 

@@ -61,7 +61,7 @@ All mass components at the same lens plane share the total convergence. The BCG 
 
 Centered and displaced lenses are alternative populations: compute their Tq separately and mix with `f_cen`. In general `mean(DeltaSigma_t Sigma)` is not `mean(DeltaSigma_t)*mean(Sigma)`. For a displaced halo use the tangential projection relative to the observed center, including the spin-2 angular factor.
 
-With dimensionless NFW surface and excess-density kernels F and D, `x=R/rs`, `sigma=eta*c`, and normalization A, tabulate four moments:
+With dimensionless NFW surface and excess-density kernels F and D, `x=R/rs`, `sigma=R_sig/rs`, and normalization A, tabulate four moments:
 
 $$
 J_{0,q}=\int_0^\infty K_0(y)F(y)^q\,dy,\quad
@@ -73,7 +73,9 @@ K_\nu(y)=\frac{y}{\sigma^2}\exp[-(x-y)^2/(2\sigma^2)]
                     I_{\nu,e}(xy/\sigma^2).
 $$
 
-The angular integral is analytic; the remaining quadrature builds four 128 by 640 spline tables once per model. Their coefficients share one four-channel `NdBSpline`, evaluating the common basis once per proposal; construction-only individual splines are released. This preserves the interpolation polynomial and the existing SciPy >=1.12 requirement. If E is the external local Sigma, P is external DeltaSigma, and H is the original mixed NFW DeltaSigma, the combined moments are
+For the full Rayleigh law the angular integral is analytic and the remaining quadrature builds four 128 by 640 spline tables once per model. Their coefficients share one four-channel `NdBSpline`, evaluating the common basis once per proposal; construction-only individual splines are released. This preserves the interpolation polynomial and the existing SciPy >=1.12 requirement. When an offset cutoff is enabled, the ESD and all four moments share the [conditional angular integration](FITTING_AND_OUTPUTS.md) and its normalization. The best-draw third-order diagnostic uses the same offset law.
+
+If E is the external local Sigma, P is external DeltaSigma, and H is the original mixed NFW DeltaSigma, the combined moments are
 
 $$
 T_1=h_1+EH+P(s_1+E),\qquad
@@ -91,7 +93,7 @@ Default corrected proposals must satisfy both conditions in every fitted radial 
 
 These are explicit additional domain priors, saved with the fit. The first is not a convergence maximum over all offsets. An unbounded NFW cusp with a Gaussian offset prior always has a nonzero tail near a critical curve. Evaluating `gamma/(1-kappa)` over that unrestricted prior is not a well-defined weak-lensing benchmark. The second condition controls the geometric tail; it does not remove pairs, condition the production moment integrals, or clip `1-kappa`.
 
-The upper bound uses an inverse-F bracketing table and elementary bounds on a Gaussian probability inside the critical disk. It avoids a CDF or numerical integration in each proposal. The posterior diagnostic uses an exact Rice CDF for the best draw as a cross-check. Parameter initialization rejects points outside the domain.
+The upper bound uses an inverse-F bracketing table and elementary bounds on a Gaussian probability inside the critical disk. It avoids a CDF or numerical integration in each proposal. The full-law posterior diagnostic uses the Rice CDF for the best draw. With a finite offset cutoff the bound is divided by the retained Rayleigh probability and capped at one. Disjoint disks give zero. The best-draw check integrates the conditional radial density times the angular overlap with the critical disk. Parameter initialization rejects points outside the domain.
 
 The likelihood retains the original ESD jackknife covariance. At at most 129 retained draws, diagnostics estimate the additional conditional response uncertainty from the saved response replicas and compare it with ESD errors. They also report the fraction near either domain limit, signed response amplification, and a best-draw third-term indicator `beta_max^3 abs(T3)`. The latter is **not** an error bound for a signed PDF-SYM response. A large diagnostic requires scientific review, stronger radial cuts or a more complete estimator model; it is not silently absorbed into an error bar or treated as negligible.
 

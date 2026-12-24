@@ -6,6 +6,7 @@ namespace bcg {
 struct ColumnMapping {
     std::string name;
     std::optional<int> position; // One-based catalog position.
+    std::string expression{}; // Only ext-color can be derived from several header columns.
 };
 using ColumnMappings = std::unordered_map<std::string, ColumnMapping>;
 

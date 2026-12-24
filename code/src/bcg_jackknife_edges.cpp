@@ -98,6 +98,26 @@ public:
 };
 } // namespace
 
+// ==========================================
+// Function: global_magnitude_edges
+// Method: Select exact FD quantiles with the ESD radix histograms and no region deletions.
+// ==========================================
+std::vector<double> global_magnitude_edges(const PairStore &pairs, std::int64_t total,
+                                           int boundaries, MPI_Comm comm) {
+    PdfEdges edges;
+    EdgeSelection selection(edges, total, {}, boundaries);
+    if (selection.empty()) throw std::logic_error("Too few rows for global FD quantiles");
+    std::uint64_t mask = 0;
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        selection.prepare();
+        pairs.scan([&](const PairRecord &p) { selection.count(p.gt, -1, mask, shift); });
+        selection.select(shift, comm);
+        mask |= std::uint64_t{255} << shift;
+    }
+    selection.finish(edges);
+    return std::move(edges.front());
+}
+
 ReplicaPdf prepare_replica_pdf(const PairStore &pairs, const std::vector<int> &labels,
                                int regions, std::int64_t total, int boundaries, MPI_Comm comm) {
     ReplicaPdf pdf;
