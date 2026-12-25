@@ -2,11 +2,11 @@
 
 ## 1. Prepare the input lists
 
-Prepare a numbered list of Group, Galaxy, and Member catalogs and a separate list of shear catalogs. Use the same column order in all files of a given type. The lens column defaults match DR9. For precomputed centers, choose `group-entry = file` and supply a [single group table](INPUTS.md#single-group-table). [Input formats](INPUTS.md)
+The default input is a [single group table](INPUTS.md#single-group-table) plus a list of shear catalogs. The example below selects `list` mode for a numbered list of Group, Galaxy, and Member catalogs. Use the same column order in all files of a given type. The lens column defaults match DR9. [Input formats](INPUTS.md)
 
 ## 2. Create the run configuration
 
-Save a configuration file such as `esd.ini`. The example below uses the minimal shear header with `ra dec zphot` followed by the seven shear fields. Match the configured header names to your files. [Shear header example](INPUTS.md#shear-catalogs)
+Save a configuration file such as `esd.ini`. The example below uses the minimal shear header with `ra dec zphot` followed by the seven shear fields and `SNR_F`. Match the configured header names to your files. [Shear header example](INPUTS.md#shear-catalogs)
 
 ```ini
 [run]
@@ -32,11 +32,12 @@ int-h1 = `h1`
 int-h2 = `h2`
 int-gf1 = `gf1`
 int-gf2 = `gf2`
+int-SNR_F = `SNR_F`
 ```
 
-Omitted settings use their defaults. For a different three-table layout, set positions in `[group_columns]`, `[galaxy_columns]`, and `[member_columns]`. The default group sample has redshifts from `0.3` up to but excluding `0.4` and catalog log masses from `13.0` up to but excluding `14.2`. Set `z-min`, `z-max`, `logm-min`, and `logm-max` in `[measurement]` to choose another sample. Set `[calibration] fd-corrected = true` if field distortion was already removed from the input shear values. [Lens column settings](CONFIGURATION.md#group-galaxy-and-member-columns)
+Omitted settings use their defaults. For a different three-table layout, set positions in `[group_columns]`, `[galaxy_columns]`, and `[member_columns]`. The default group sample has redshifts from `0.3` up to but excluding `0.4` and catalog log masses from `13.0` up to but excluding `13.2`. Set `z-min`, `z-max`, `logm-min`, and `logm-max` in `[measurement]` to choose another sample. Set `[calibration] fd-corrected = true` if field distortion was already removed from the input shear values. [Lens column settings](CONFIGURATION.md#group-galaxy-and-member-columns)
 
-The default measurement uses 12 radial bins from `0.1` to `100.0` comoving Mpc divided by `h`, with automatic calibration enabled. Source cuts default to disabled. The full INI example enables explicit quality thresholds. [Full INI example](../code/esd.example.ini) · [Configuration guide](CONFIGURATION.md)
+The default measurement uses 20 radial bins from `0.05` to `50.0` comoving Mpc divided by `h`, with automatic calibration enabled. Source cuts default to disabled. The full INI example enables explicit quality thresholds. [Full INI example](../code/esd.example.ini) · [Configuration guide](CONFIGURATION.md)
 
 ## 3. Launch the program
 

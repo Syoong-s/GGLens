@@ -14,7 +14,7 @@ With `[run] output-dir = results` and `output = ESD_results.dat`, a successful `
 | `measurement/ESD_results_fd_points.dat` | FD test points and line-fit summaries for both Cartesian components when self-calibration is enabled |
 | `fit/ESD_results/ESD_results_chain.bin` | All retained five-parameter samples and log probabilities in their original ensemble, step, and walker order, plus sampling diagnostics and the measurement reference |
 | `fit/ESD_results/ESD_results_profile_draws.bin` | Joint ESD curve predictions at the selected chain positions and at the global best fit |
-| `ESD_results_fit.png` | PDF-SYM ESD used in the fit, best-fit stellar, centered one-halo, off-center one-halo, two-halo, reduced-shear correction (when enabled) and total curves, plus the corrected total's 68% and 95% posterior bands |
+| `ESD_results_fit.png` | Measured ESD used in the fit, best-fit stellar, centered one-halo, off-center one-halo, two-halo, reduced-shear correction (when enabled) and total curves, plus the corrected total's 68% and 95% posterior bands |
 | `ESD_results_diagnostics.tsv` | Bin selection, region counts and cross tests when diagnostics are requested |
 | `ESD_results_covariance.npz` | Covariances, ordered bin numbers, deletion counts and solver status codes for the same diagnostic run |
 | `ESD_results.dat` | All measured radial bins and measurement statistics |
@@ -91,7 +91,7 @@ Set `[fit] input` to the same `*_measurement.bin` in both runs to compare `jackk
 
 With random subtraction enabled, the table reports the real-minus-random ESD. In [Boost count mode](SYSTEMATICS.md#boost), columns 5–8 include the count correction and its joint jackknife errors. Look for `boost=count table_signal=count_corrected` in the header. The random estimates in the comments remain unscaled. Both `count` and `external` require matched random deletions. With fixed random subtraction, the error bars reflect only the real-lens covariance.
 
-Legacy version 2 measurements are usable with an explicit uncorrected fit. Legacy version 3 fit archives remain readable by `pull` as historical uncorrected results. A corrected fit needs a new measurement with valid saved response coefficients. The eight data columns are unchanged: `ESD_meas` remains the measured PDF-SYM proxy, while correction is applied to the model. Response coefficients and the saved fit mode appear in comment lines.
+Legacy version 2 measurements are usable with an explicit uncorrected fit. Legacy version 3 fit archives remain readable by `pull` as historical uncorrected results. A corrected fit needs a new measurement with valid saved response coefficients. The eight columns keep their original order. `ESD_meas` reports the full-sample measurement and the model includes the correction when enabled. The per-bin `reduced_shear` comments identify the response method (`snrf-mean-v1` or `pdf-sym-boundary-knn-v1`) and report its coefficients. Use the updated executable to read snapshots containing mean annuli.
 
 ## Independent ensemble checks
 

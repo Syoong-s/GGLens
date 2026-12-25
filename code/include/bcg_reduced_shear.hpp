@@ -28,6 +28,7 @@ inline const char *reduced_shear_status_name(ReducedShearStatus status) {
 struct ReducedShearResponse {
     ReducedShearStatus status = ReducedShearStatus::missing;
     bool constant_beta = false;
+    bool analytic_mean = false; // Exact weighted moments, no PDF kernel or pilot.
     double beta1 = std::numeric_limits<double>::quiet_NaN();
     double beta2 = beta1, beta_min = beta1, beta_max = beta1;
     // H=sum_b A0_b^2/N_b and its independent-pair kernel sampling-noise

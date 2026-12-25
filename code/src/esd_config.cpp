@@ -210,6 +210,11 @@ void apply_ini(Config &c, const std::string &text) {
         {"measurement.n-r-bins", &c.n_r_bins},
         {"measurement.n-jack", &c.n_jack},
         {"measurement.pdf-bins", &c.pdf_bins},
+        {"measurement.pdf-sparse-bins", &c.pdf_sparse_bins},
+        {"measurement.pdf-min-pairs", &c.pdf_min_pairs},
+        {"measurement.pdf-min-sources", &c.pdf_min_sources},
+        {"measurement.mean-snrf-scale", &c.mean_snrf_scale},
+        {"measurement.pdf-rise", &c.pdf_rise},
         {"measurement.reduced-shear-response", &c.reduced_shear_response},
         {"measurement.reduced-shear-diagnostics", &c.reduced_shear_diagnostics},
         {"measurement.pdf-search-scale", &c.pdf_search_scale},
@@ -333,6 +338,7 @@ void apply_ini(Config &c, const std::string &text) {
         "photoz_calibration", "photoz_lens_columns", "photoz_source_columns"
     };
     std::unordered_set<std::string> seen;
+    bool custom_shear = false, custom_external = false;
     std::istringstream input(text);
     std::string section, line;
     int lineno = 0;
@@ -380,6 +386,8 @@ void apply_ini(Config &c, const std::string &text) {
         const auto value = parse_ini_value(line.substr(equal + 1), !(shear || external || grp));
         try {
             if (shear || external || grp) {
+                custom_shear |= shear;
+                custom_external |= external;
                 auto &mappings = grp ? file.mappings : c.shear_columns;
                 try {
                     mappings.emplace(name, parse_column_mapping(value));
@@ -450,6 +458,21 @@ void apply_ini(Config &c, const std::string &text) {
             throw error("Invalid value for " + key + ": " + value + " (" + e.what() + ")");
         }
     }
+
+    // A custom layout can omit columns that do not exist in its catalog.
+    // Only fill sections with no selectors, keeping blank selectors explicit.
+    if (file.mappings.empty()) file.mappings = defaults::group_file_mappings;
+    if (!custom_shear)
+        for (const auto *name : defaults::shear_fields)
+            c.shear_columns.emplace(std::string("int-") + name, bcg::ColumnMapping{name, {}});
+    if (!custom_external)
+        c.shear_columns.insert(defaults::external_mappings.begin(), defaults::external_mappings.end());
+    if (pz.lens.columns.empty()) pz.lens.columns = defaults::photoz_lens_mappings;
+    if (pz.source.columns.empty()) pz.source.columns = defaults::photoz_source_mappings;
+
+    // An explicit output path already supplies the destination directory.
+    if (!seen.count("run.output-dir") && bcg::fs::path(c.output).has_parent_path())
+        c.output_dir.clear();
 }
 
 // ==========================================
@@ -483,8 +506,15 @@ void validate_measurement_config(Config &c) {
         throw std::runtime_error("measurement.jackknife-max-failed must be at most n-jack - 2");
     if (!(std::isfinite(c.pdf_search_scale) && c.pdf_search_scale > 0.0))
         throw std::runtime_error("measurement.pdf-search-scale must be finite and positive");
-    if (c.pdf_sparse_max_pairs < 0 || !(c.pdf_sparse_rise > 0))
-        throw std::runtime_error("Require measurement.pdf-sparse-max-pairs >= 0 and pdf-sparse-rise > 0");
+    if (c.pdf_sparse_max_pairs < 0 || c.pdf_sparse_bins < 1 ||
+        !(std::isfinite(c.pdf_sparse_rise) && c.pdf_sparse_rise > 0))
+        throw std::runtime_error("Require pdf-sparse-max-pairs >= 0, pdf-sparse-bins and pdf-sparse-rise > 0");
+    if (c.pdf_min_pairs < 0 || c.pdf_min_sources < 0)
+        throw std::runtime_error("Require pdf-min-pairs and pdf-min-sources >= 0");
+    if (!(std::isfinite(c.mean_snrf_scale) && c.mean_snrf_scale > 0))
+        throw std::runtime_error("measurement.mean-snrf-scale must be finite and positive");
+    if (!(std::isfinite(c.pdf_rise) && c.pdf_rise > 0))
+        throw std::runtime_error("measurement.pdf-rise must be finite and positive");
     if (c.selfcal_weight != "row" && c.selfcal_weight != "beta-sum")
         throw std::runtime_error("calibration.selfcal-weight must be row or beta-sum");
     if (!c.self_calibrate && c.selfcal_weight == "beta-sum")
@@ -506,14 +536,15 @@ void validate_measurement_config(Config &c) {
         throw std::runtime_error("cut.max-dup must be a positive integer or below -999");
     if (cut_enabled(cuts.gf_lim) && cuts.gf_lim < 0)
         throw std::runtime_error("calibration.gf-lim must be nonnegative or below -999");
-    if (static_cast<std::uint64_t>(c.pdf_bins + 1LL) * 400 > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
+    const int boundaries = std::max(c.pdf_bins, c.pdf_sparse_bins);
+    if (static_cast<std::uint64_t>(boundaries + 1LL) * 400 > static_cast<std::uint64_t>(std::numeric_limits<int>::max()) ||
         c.n_jack == std::numeric_limits<int>::max())
         throw std::runtime_error("PDF/replica dimensions exceed MPI count limits");
     if (c.memory_mib < 64) throw std::runtime_error("run.memory-mb must be at least 64 MiB");
     const auto budget = c.memory_bytes();
     if ((limit_duplicates && static_cast<std::uint64_t>(cuts.max_dup) * sizeof(bcg::ShearRow) > budget / 16) ||
-        static_cast<std::uint64_t>(c.pdf_bins + 1LL) * 3200 > budget / 16 ||
-        static_cast<std::uint64_t>(c.n_jack + 1) > budget / 4 / bcg::pdf_histogram_bytes_per_slot(c.pdf_bins) ||
+        static_cast<std::uint64_t>(boundaries + 1LL) * 3200 > budget / 16 ||
+        static_cast<std::uint64_t>(c.n_jack + 1) > budget / 4 / bcg::pdf_histogram_bytes_per_slot(boundaries) ||
         static_cast<std::uint64_t>(c.n_r_bins) * 16384 > budget / 8 || c.n_r_bins > max_radial_bins)
         throw std::runtime_error("Bin/replica/duplicate configuration exceeds memory or open-file budget");
     if (c.self_calibrate) {

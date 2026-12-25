@@ -9,11 +9,11 @@ The release archive includes an annotated template with every supported INI key.
 | Key under `[run]` | What to set |
 | --- | --- |
 | `stage` | `all` runs `measure`, `fit`, and `pull` in order and is the default. `measure` creates the binary measurement snapshot. `diagnose` computes covariance and cross-shear tests directly from this snapshot without CAMB or MCMC. `fit` reads it and writes the full chain and profile draws. `pull` reads both stages and exports the figures and table. Use `--stage` to override the INI for one launch. |
-| `group-entry` | `list` (compiled default) loads Group, Galaxy and Member files. `file` loads one precomputed group table. |
-| `group-list`, `group-file` | Both paths may be set. Only the selected path is read. The default list is `group_catalogs.list`. File mode requires an explicit `group-file`. [Input formats](INPUTS.md) |
+| `group-entry` | `file` (compiled default) loads one precomputed group table. `list` loads Group, Galaxy and Member files. |
+| `group-list`, `group-file` | Both paths may be set. Only the selected path is read. Both default to `group_catalogs.list`. File mode interprets its contents as a single group table. [Input formats](INPUTS.md) |
 | `shear-list` | Path to the shear list (default `shear_catalogs.list`) for both lens input modes. |
-| `output-dir` | Optional result directory. The measurement snapshot goes in `measurement/`, the two fit archives go in `fit/<prefix>/`, and plots and the ESD table go in the result directory. |
-| `output` | Name of the exported ESD table and source of the shared file prefix, by default `ESD_results.dat`. Use a filename with `output-dir`. With `output-dir` omitted, the parent of `output` serves as the result directory. |
+| `output-dir` | Result directory, default `results`. The measurement snapshot goes in `measurement/`, the two fit archives go in `fit/<prefix>/`, and plots and the ESD table go in the result directory. |
+| `output` | Name of the exported ESD table and source of the shared file prefix, by default `ESD_results.dat`. Use a filename with `output-dir`. If `output` includes a directory and `output-dir` is omitted, that directory takes precedence. Set `output-dir` to blank to write a bare filename in the launch directory. |
 | `cache` | Optional path to save and reuse resolved centers. Non-BCG centers add `_group`, `_lwc` or `_nwc` before the extension. |
 | `scratch-dir` | Directory for temporary files. The default is `.bcg_scratch` inside `output-dir` or beside the ESD table when `output-dir` is omitted. On a multi-node run, use a shared location with sufficient free space. |
 | `memory-mb` | Buffer budget per process in MiB. Default `512`, minimum `64`. |
@@ -24,23 +24,33 @@ The release archive includes an annotated template with every supported INI key.
 | --- | --- | --- |
 | `center` | `bcg` | `bcg` for the brightest member, `lwc` for the luminosity-weighted center, `nwc` for the number-weighted center, or `group` for the catalog position in a single file. |
 | `z-min`, `z-max` | `0.3`, `0.4` | Group redshift range. The lower limit is included and the upper limit is excluded. |
-| `logm-min`, `logm-max` | `13.0`, `14.2` | Group catalog mass range in base-10 log of solar masses divided by `h`. The lower limit is included and the upper limit is excluded. |
-| `r-min`, `r-max` | `0.1`, `100.0` | Projected radius range in comoving Mpc divided by `h`. The lower limit is included and the upper limit is excluded. |
-| `n-r-bins` | `12` | Number of radial bins, up to `256`. Measurement alone needs at least one bin. The fit needs at least six bins with complete jackknife measurements. |
+| `logm-min`, `logm-max` | `13.0`, `13.2` | Group catalog mass range in base-10 log of solar masses divided by `h`. The lower limit is included and the upper limit is excluded. |
+| `r-min`, `r-max` | `0.05`, `50.0` | Projected radius range in comoving Mpc divided by `h`. The lower limit is included and the upper limit is excluded. |
+| `n-r-bins` | `20` | Number of radial bins, up to `256`. Measurement alone needs at least one bin. The fit needs at least six bins with complete jackknife measurements. |
 | `dz-min` | `0.2` | A source must be more than this redshift difference behind its group. |
 | `dz-err-k` | `0` | Add this factor times the source photo-z error to `dz-min`. Set `0` or `-9999.0` to use `dz-min` alone. |
-| `n-jack` | `400` | Target number of sky regions for measurement uncertainties. Use at least `2` for measurement only or `7` for `all`. The fit needs more usable regions than fitted radial bins. |
-| `pdf-bins` | `4` | Number of internal magnitude boundaries. Four boundaries give five absolute-residual bins. |
-| `reduced-shear-response` | `false` | Measure and save the local PDF-SYM response to pair geometry. Adds one pair scan for constant geometry, two otherwise. Required for corrected fits; it does not change the ESD or its jackknife replicas. |
-| `reduced-shear-diagnostics` | `false` | With response measurement enabled, save at most 65,536 calibrated tangential pair records for each nonempty bin whose response failed. Smaller bins are saved completely. Adds one scan of each failed bin and a bounded export buffer; does not change ESD, response coefficients, validity checks, or the fit. Each measurement gets a separate diagnostic directory and a copy of its matching snapshot. |
-| `pdf-sparse-max-pairs` | `1000` | Select the local solver when the full annulus has at most this many pairs. All its deletions and both components use that choice. Zero disables it. |
+| `n-jack` | `200` | Target number of sky regions for measurement uncertainties. Use at least `2` for measurement only or `7` for `all`. The fit needs more usable regions than fitted radial bins. |
+| `pdf-min-pairs` | `160` | Use the SNR_F mean below this full-annulus pair count. Zero disables this criterion. |
+| `pdf-min-sources` | `80` | Use the same mean below this number of distinct source positions across all ranks. Zero disables this criterion. |
+| `mean-snrf-scale` | `7.0` | Positive SNR_F scale in the mean weight. It does not impose a source cut. |
+| `pdf-bins` | `4` | Ordinary PDF-SYM internal boundaries. Four boundaries give five absolute-residual intervals. |
+| `pdf-rise` | `20.0` | Positive quarter-point rise above the midpoint for the ordinary search. |
+| `pdf-sparse-bins` | `1` | Local PDF-SYM internal boundaries. One boundary gives two absolute-residual intervals. |
+| `reduced-shear-response` | `false` | Save the PDF-SYM response or analytic mean response to pair geometry. PDF-SYM adds one pair scan for constant geometry and two otherwise. Means reuse the measurement sums. Required for corrected fits; it does not change the ESD or its jackknife replicas. |
+| `reduced-shear-diagnostics` | `false` | With response measurement enabled, save at most 65,536 calibrated tangential pair records for each nonempty PDF-SYM bin whose response failed. Smaller bins are saved completely. Adds one scan of each failed bin and a bounded export buffer; does not change ESD, response coefficients, validity checks, or the fit. Each measurement gets a separate diagnostic directory and a copy of its matching snapshot. |
+| `pdf-sparse-max-pairs` | `3000` | After the mean check, select local PDF-SYM up to and including this count. Zero disables the local search. |
 | `pdf-sparse-rise` | `5.0` | Positive rise in the PDF-SYM cost from the smoothed minimum to each side of the local interval. The quadratic uses 200 unsmoothed trials. |
 | `pdf-search-scale` | `10.0` | Finite positive, dimensionless multiplier of the initial PDF-SYM half-width. The full sample and every jackknife replica compute their own seed for each radial bin and component. |
-| `jackknife-weight` | `pair` | Use per-radius deleted pair fractions or choose `equal` for the ordinary delete-one covariance. A fit can override the measurement default. Pull uses the mode recorded by the fit. |
+| `jackknife-weight` | `equal` | Equal sky-region weighting by default. Choose `pair` for per-radius deleted pair fractions. A fit can override the recorded measurement weight. Pull uses the fitted mode. |
+| `jackknife-max-failed` | `0` | Maximum failed deletions per bin. With pair weights this counts only regions that deleted pairs. |
+
+An empty annulus has no estimate. For each nonempty annulus the program selects the mean when **either** minimum is missed. Equality passes the corresponding minimum. The other annuli use local or ordinary PDF-SYM. This decision applies to both components and every deletion. Real and random catalogs make their own choices. The measurement log reports the estimator and its scale or boundaries.
+
+The mean requires `int-SNR_F` in `[shear_columns]`. Set both minima to zero for a PDF-only run. To reproduce the previous measurement defaults also set `pdf-sparse-max-pairs = 1000`, `pdf-sparse-bins = 4`, `n-jack = 400` and `jackknife-weight = pair`. These measurement controls do not change the calibration PDF settings. See [the weighting formula](../dev/MEASUREMENT.md#snr_f-mean).
 
 With `dz-err-k` enabled, pairs require `z_source > z_lens + dz-min + dz-err-k × z_error` and a nonnegative source photo-z error. Set the error column with `ext-zp-err`. Its optional quality limits can be applied independently of `dz-err-k`.
 
-Each ESD search starts at \(s_{\rm mean}\pm k\,w_{\rm seed}\), where \(s_{\rm mean}=\sum G/\sum D\), \(w_{\rm seed}=\sqrt{\sum(G-s_{\rm mean}D)^2/\sum D^2}\), and \(k\) is `pdf-search-scale`. Both solvers can expand this interval. The ordinary solver retains its quarter-point comparison to the midpoint plus 20. The sparse solver searches for the nearest crossings of the configured rise around a resolved minimum. A value of 20 in the sparse solver therefore uses a different interval rule. Changing these controls requires a new measurement. [Search details](../dev/MEASUREMENT.md#pdf_sym-estimates)
+Each PDF-SYM search starts at \(s_{\rm mean}\pm k\,w_{\rm seed}\), where \(s_{\rm mean}=\sum G/\sum D\), \(w_{\rm seed}=\sqrt{\sum(G-s_{\rm mean}D)^2/\sum D^2}\), and \(k\) is `pdf-search-scale`. Both solvers can expand this interval. The ordinary solver compares the quarter points with the midpoint plus `pdf-rise` (20 by default). The sparse solver searches for the nearest crossings of the configured rise around a resolved minimum. A value of 20 in the sparse solver therefore uses a different interval rule. Changing these controls requires a new measurement. [Search details](../dev/MEASUREMENT.md#pdf_sym-estimates)
 
 Use matching cosmology settings when comparing samples. The defaults are `omega-m` at `0.315`, `h` at `0.674`, `sigma8` at `0.811`, `omega-b-h2` at `0.02237`, `spectral-index` at `0.965`, and `neutrino-mass` at `0.06` eV. The program generates its fit inputs from these settings.
 
@@ -72,10 +82,12 @@ The measurement snapshot records the choice. Rerun `measure` or `all` to switch 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `fmt-delimiter` | `whitespace` | Choose `whitespace`, `comma` or `tab`. |
-| `fmt-header` | `false` | Set `true` to read column names from the first line. Without a header, only positive one-based numbers are allowed. |
+| `fmt-header` | `true` | Read column names from the first line. Without a header, only positive one-based numbers are allowed. |
 | `fmt-mass-format` | `log10` | Choose `log10` or `linear` for both mass fields. Halo masses use solar masses divided by `h`. |
 | `fmt-stellar-mass-format` | blank | Override the format for BCG stellar mass only. |
 | `fmt-stellar-mass-unit` | `h2_msun` | Choose `h2_msun` (Msun/h²), `h1_msun` (Msun/h) or `msun` (Msun). |
+
+If no selectors are given, each of `[group_file_columns]`, `[shear_columns]`, `[external_columns]` and the two photo-z column sections uses its own layout from [the example](../code/esd.example.ini). Providing any selector in a section replaces that layout, so custom catalogs only need their own columns. Format and path keys are independent.
 
 Map each `grp-*` key with the same selectors as [shear columns](#shear-columns). Use lowercase letters, digits and hyphens in keys. Header names retain their original spelling. Every nonempty mapping enables [numeric validation](INPUTS.md#numeric-validation), including mappings for inactive centers. A blank or omitted mapping is allowed unless the center, sample limits or an active cut needs that field. Any additional numeric column can use a custom key such as ``grp-richness = `Ngal`, 13``.
 
@@ -121,7 +133,7 @@ Invalid inputs or invalid arithmetic drop that row before duplicate grouping.
 Use `` `ext-color` `` in a cut to refer to the result. Single-column selectors
 and the separate `photoz_source_columns.color` mapping keep their usual meaning.
 
-Measurement requires `int-g1`, `int-g2`, `int-de`, `int-h1`, `int-h2`, `int-gf1`, and `int-gf2`. The stellar-bar cut also requires `int-half_light_flux`, `int-half_light_area`, and `int-psf_FWHM`. Every nonempty `int-*` and `ext-*` mapping enables [numeric validation](INPUTS.md#numeric-validation), even when all cuts are disabled. [Input formats](INPUTS.md#shear-catalogs)
+A ring selected for the weighted mean also needs ``int-SNR_F = `SNR_F` `` or an equivalent column position. Omitting it leaves PDF-only measurements available. A selected mean with a missing mapping stops with a configuration error. Measurement requires `int-g1`, `int-g2`, `int-de`, `int-h1`, `int-h2`, `int-gf1`, and `int-gf2`. The stellar-bar cut also requires `int-half_light_flux`, `int-half_light_area`, and `int-psf_FWHM`. Every nonempty `int-*` and `ext-*` mapping enables [numeric validation](INPUTS.md#numeric-validation), even when all cuts are disabled. [Input formats](INPUTS.md#shear-catalogs)
 
 ### External columns
 
@@ -184,16 +196,16 @@ A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`,
 | `hartlap-correction` | `true` | Scale the measurement precision by a single factor. |
 | `hartlap-count` | `regions` | Use the smallest valid region count, populated count (`active`) or effective count (`kish`) among fitted bins. |
 | `random-covariance` | `separate` | Use per-catalog pair fractions with matched deletions. Use `legacy` for historical real-only fractions. |
-| `cross-null-test` | `false` | Export full covariance and nominal cross PTE during pull. Enabled in the example. |
+| `cross-null-test` | `true` | Export full covariance and nominal cross PTE during pull. |
 | `boost-mode` | `off` | `diagnostic` reports normalized pair counts. `count` multiplies the random-subtracted signal by the count ratio. `external` fits an independently calibrated response. All three need random measurements with parent counts. Both corrections require matched random jackknife deletions. See [Boost](SYSTEMATICS.md#boost). |
 | `boost-response-file` | unset | Independent PDF-SYM response JSON, read only in `external` mode. |
-| `offset-truncated` | `false` | Condition the Rayleigh offset distribution on $R_{\rm off}\le K R_{\rm sig}$ and renormalize it. |
+| `offset-truncated` | `true` | Condition the Rayleigh offset distribution on $R_{\rm off}\le K R_{\rm sig}$ and renormalize it. |
 | `offset-cutoff-sigma` | `1.0` | Positive $K$ in units of $R_{\rm sig}$. Used when truncation is enabled. |
 | `rsig-prior` | `r180m` | Set to `rs` for $R_{\rm sig}/r_s$ or `r180m` for $R_{\rm sig}/r_{180m}$. The selected ratio is sampled, saved and plotted directly. |
 | `prior-logm-min`, `prior-logm-max` | `12`, `16` | Open flat bounds on $\log_{10}(M_{180m}/[M_\odot/h])$. These do not change the lens selection. |
 | `prior-c-min`, `prior-c-max` | `1`, `20` | Positive concentration bounds. |
 | `prior-fcen-min`, `prior-fcen-max` | `0`, `1` | Bounds on the centered fraction within $[0,1]$. |
-| `prior-rsig-min`, `prior-rsig-max` | `0`, `1` | Nonnegative bounds on the selected dimensionless ratio. Changing `rsig-prior` keeps the numerical limits. |
+| `prior-rsig-min`, `prior-rsig-max` | `0`, `3` | Nonnegative bounds on the selected dimensionless ratio. Changing `rsig-prior` keeps the numerical limits. |
 | `prior-bh-min`, `prior-bh-max` | `0.3`, `10` | Nonnegative bounds on the halo bias. |
 | `concentration-prior`, `halo-bias-prior` | `off` | Set either or both to a conditional prior JSON path. |
 | `halofit-version` | `original` | CAMB nonlinear model. Other choices are `takahashi` and `mead2020`. |
@@ -202,7 +214,7 @@ A scalar threshold below `-999.0` disables its specialized cut. A blank, `null`,
 | `steps`, `burn-in` | `50000`, `10000` | Production steps per walker and initial production steps to discard. Each ensemble first runs a separate pilot of `min(4096, steps)` steps. |
 | `ensembles`, `seed` | `40`, `12771` | Number of independent fit runs and the nonnegative seed. |
 | `profile-draws` | `4096` | Maximum number of retained chain positions sampled to compute profile bands. The archive preserves every selected position and includes the global best curve. |
-| `reduced-shear-order` | `0` | Use `2` to add the first two convergence terms to the model. Use `1` for a first-order comparison, or `0` explicitly for the historical uncorrected model and legacy measurements. No additional sampling parameter is introduced. |
+| `reduced-shear-order` | `0` | Order `0` omits the correction. Use `2` to add the first two convergence terms to the model. Use `1` for a first-order comparison, or `0` explicitly for the historical uncorrected model and legacy measurements. No additional sampling parameter is introduced. |
 | `reduced-shear-max-kappa` | `0.2` | Explicit weak-model domain prior: absolute centered-reference convergence must be below this value in each fitted bin. Allowed `(0, 0.3]`. This reference is not an upper bound on every displaced lens. |
 | `reduced-shear-max-tail` | `0.001` | Explicit weak-model domain prior: a conservative upper bound on the geometric offset fraction with convergence at least `0.5` must be below this value. Allowed `(0, 0.01]`. This is not a PDF-SYM truncation-error bound. |
 | `python-path` | unset | Optional directory containing Python packages for fitting or plotting. |

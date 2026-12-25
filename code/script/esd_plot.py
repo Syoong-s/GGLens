@@ -123,7 +123,7 @@ def render_fit(radius, measured, covariance, profiles, chi2, dof, path, title):
     for values, (label, color, linestyle) in zip(profiles.best.T[:-1], component_styles):
         ax.plot(r, values, label=label, color=color, linestyle=linestyle, linewidth=1.4)
     ax.errorbar(radius, measured, yerr=np.sqrt(np.diag(covariance)),
-                color="#252525", fmt="o", ms=4, capsize=2, zorder=3, label="PDF-SYM ESD")
+                color="#252525", fmt="o", ms=4, capsize=2, zorder=3, label="Measured ESD")
     ax.text(0.08, 0.06, rf"$\chi^2_{{\rm data,MAP}}/\nu_{{\rm nom}}={chi2:.2f}/{dof}$", transform=ax.transAxes)
     ax.legend(frameon=False, ncol=2, fontsize=9)
     save_figure(fig, path, 220)

@@ -84,7 +84,9 @@ void validate_replicas(const Result &bin, unsigned regions) {
 
 void write_response(bcg::archive::Writer &out, const bcg::ReducedShearResponse &r, int regions) {
     out.put(static_cast<std::uint8_t>(r.status));
-    out.put(static_cast<std::uint8_t>(r.constant_beta));
+    // Bit 0 retains the historical constant-geometry flag. Bit 1 identifies
+    // the analytic mean so that it never passes as a validated PDF kernel.
+    out.put(static_cast<std::uint8_t>((r.constant_beta ? 1 : 0) | (r.analytic_mean ? 2 : 0)));
     out.put(r.pilot_count);
     const double values[] = {r.beta1, r.beta2, r.beta_min, r.beta_max, r.information,
         r.noise_information, r.bandwidth_change, r.response_change};
@@ -105,8 +107,9 @@ void write_response(bcg::archive::Writer &out, const bcg::ReducedShearResponse &
 bcg::ReducedShearResponse read_response(bcg::archive::Reader &in, int regions) {
     bcg::ReducedShearResponse r;
     r.status = static_cast<bcg::ReducedShearStatus>(in.get<std::uint8_t>());
-    const auto constant = in.get<std::uint8_t>();
-    r.constant_beta = constant != 0;
+    const auto flags = in.get<std::uint8_t>();
+    r.constant_beta = (flags & 1) != 0;
+    r.analytic_mean = (flags & 2) != 0;
     r.pilot_count = in.get<std::int64_t>();
     double values[8];
     in.read(values, std::size(values));
@@ -114,7 +117,7 @@ bcg::ReducedShearResponse read_response(bcg::archive::Reader &in, int regions) {
     r.information = values[4]; r.noise_information = values[5];
     r.bandwidth_change = values[6]; r.response_change = values[7];
     const auto widths = in.get<std::uint32_t>();
-    if (r.status > bcg::ReducedShearStatus::unstable_response || constant > 1 ||
+    if (r.status > bcg::ReducedShearStatus::unstable_response || flags > 3 ||
         r.pilot_count < 0 ||
         in.remaining() < 8ULL*(widths + 2ULL*regions + 1))
         throw std::runtime_error("Invalid reduced-shear response record");
@@ -136,6 +139,10 @@ bcg::ReducedShearResponse read_response(bcg::archive::Reader &in, int regions) {
                 r.beta2 != r.beta1*r.beta1 || widths ||
                 r.bandwidth_change != 0 || r.response_change != 0)
                 throw std::runtime_error("Invalid constant-geometry response identity");
+        } else if (r.analytic_mean) {
+            if (widths || r.pilot_count || r.beta_min == r.beta_max ||
+                r.bandwidth_change != 0 || r.response_change != 0)
+                throw std::runtime_error("Invalid SNR_F mean response diagnostics");
         } else if (widths < 3 || widths % 2 != 1 ||
                    !(r.pilot_count >= 512 && r.information > 9*r.noise_information &&
                      r.noise_information >= 0 && std::isfinite(r.information) &&
@@ -480,12 +487,13 @@ std::string format_esd_table(const Measurement &m, const std::string &source) {
                 << " cross=" << bin.cross << '\n';
         }
     }
-    out << "# ESD_meas is the PDF-SYM reduced-shear proxy; model-side correction uses saved response moments.\n";
-    out << "# reduced_shear_response_method=pdf-sym-boundary-knn-v1 (snapshot v3; missing in v2)\n";
+    out << "# ESD_meas is the measured reduced-shear proxy. Model-side correction uses saved response moments.\n";
+    out << "# reduced_shear_response_method=pdf-sym-boundary-knn-v1 or snrf-mean-v1 per bin\n";
     for (std::size_t i = 0; i < m.bins.size(); ++i) {
         const auto &r = m.bins[i].reduced_shear;
         out << "# reduced_shear bin=" << i+1 << " status=" << bcg::reduced_shear_status_name(r.status)
-            << " L1=" << r.beta1 << " L2=" << r.beta2 << " beta_max=" << r.beta_max << '\n';
+            << " L1=" << r.beta1 << " L2=" << r.beta2 << " beta_max=" << r.beta_max
+            << " method=" << (r.analytic_mean ? "snrf-mean-v1" : "pdf-sym-boundary-knn-v1") << '\n';
     }
     for (const auto &bin : m.bins)
         out << bin.low << ' ' << bin.high << ' ' << bin.effective << ' ' << bin.count << ' '

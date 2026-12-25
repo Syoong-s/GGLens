@@ -50,6 +50,7 @@ struct SourceRecord {
     double g1 = 0, g2 = 0, de = 0, h1 = 0, h2 = 0;
     double gf1 = 0, gf2 = 0;
     double zp_err = 0, mag_i = 0, color = 0;
+    double snrf = std::numeric_limits<double>::quiet_NaN();
 };
 
 struct Source : SourceRecord {

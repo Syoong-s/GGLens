@@ -41,7 +41,7 @@ def check_example_coverage(code):
     assert {f"ext-{key}" for key in ("ra", "dec", "zp", "zp-err", "mag-stellar-locus",
                                     "expo-num", "ccd-num", "expo-chi2")} <= set(example["external_columns"])
     assert list(example["shear_columns"].items()) == [(f"int-{name}", f"`{name}`") for name in NAMES]
-    assert example["run"]["group-entry"] == "list"
+    assert example["run"]["group-entry"] == "file"
     group_fields = "id ra dec zp log-halo-mass bcg-ra bcg-dec log-stellar-mass lwc-ra lwc-dec nwc-ra nwc-dec"
     assert {"grp-" + key for key in group_fields.split()} <= set(example["group_file_columns"])
     for section, columns in (("photoz_lens_columns", "log-mh richness"),
@@ -84,11 +84,14 @@ def main():
             values = {}
             for line in result.stdout.splitlines():
                 key, _, numbers = line.partition(" ")
+                if key == "defaults":
+                    values[key] = numbers
                 if key in {"scales", "fd", "cuts", "ccds", "rules", "rows"}:
                     values[key] = list(map(float, numbers.split()))
             return values
 
         defaults = run("")
+        compiled = defaults.pop("defaults")
         assert defaults == {"scales": [10, 10], "fd": [-9999, 0.0015],
                             "cuts": [-9999] * 3, "rules": [0], "ccds": []}
         overrides = run("[cut]\nmax-dup = 12\nccd-cut = [31, null, 2, 2]\n")
@@ -106,6 +109,7 @@ def main():
         example = (code / "esd.example.ini").read_text()
         for stage in ("all", "measure", "fit", "pull"):
             values = run(example, stage=stage)
+            assert values["defaults"] == compiled, (compiled, values["defaults"])
             assert values["scales"] == [10, 10]
             assert values["cuts"] == [5, -9999, -9999]
             assert values["rules"] == [6]
@@ -259,6 +263,7 @@ cut-disabled = [`int-absent`, null, -9999.0]
              {"half_light_flux": 19}, {"gf2": 0.002}), 11)]
         full.write_text("# " + " ".join(all_names) + "\n" +
                         "".join(" ".join(str(row[key]) for key in all_names) + "\n" for row in rows))
+        assert run("", full, ranks=3)["rows"] == [len(rows), 0]
         assert run(example, full, ranks=3)["rows"] == [1, 0]
     print("INI coverage, PDF search intervals, and source selection passed")
 

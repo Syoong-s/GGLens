@@ -132,11 +132,11 @@ PairSpools build_pair_spools(
     if (cfg.photoz.enabled) photoz=std::make_unique<PhotozCollector>(cfg,lenses,comm);
     spools.lens_bins.resize(cfg.n_r_bins);
     for (int i = 0; i < cfg.n_r_bins; ++i) {
-        spools.real.emplace_back(new bcg::PairStore(scratch.path("pairs_" + std::to_string(i) + ".bin"),
-            io_bytes, bin_write_bytes, lenses.size(), 1, false, matched));
+        spools.real.emplace_back(new Annulus(scratch.path("pairs_" + std::to_string(i) + ".bin"),
+            io_bytes, bin_write_bytes, lenses.size(), matched));
         if (!random_lenses.empty())
-            spools.random.emplace_back(new bcg::PairStore(scratch.path("random_pairs_" + std::to_string(i) + ".bin"),
-                io_bytes, bin_write_bytes, n_lenses, 1, false, matched));
+            spools.random.emplace_back(new Annulus(scratch.path("random_pairs_" + std::to_string(i) + ".bin"),
+                io_bytes, bin_write_bytes, n_lenses, matched));
     }
     std::vector<bcg::Source> chunk; chunk.reserve(capacity);
     std::int64_t local_sources = 0;
@@ -216,6 +216,7 @@ PairSpools build_pair_spools(
                     bins[bin]->append(bcg::project_pair({s.g1, s.g2, s.de, s.h1, s.h2},
                                                       phi, beta, lens_index), radius);
                 }
+                bins[bin]->track(s, geo, cfg);
             }
             if (!touched.empty()) {
                 const auto &lens = lenses[li];
@@ -293,6 +294,8 @@ PairSpools build_pair_spools(
                          << "Lens-source pairs: " << pair_totals[0] << std::endl;
     if (!sources_after_cuts) throw std::runtime_error("No sources survive quality cuts");
     if (!pair_totals[0]) throw std::runtime_error("No lens-source pairs");
+    for (auto &bin : spools.real) bin->select(cfg, comm);
+    for (auto &bin : spools.random) bin->select(cfg, comm);
     if (!spools.random.empty()) {
         if (!rank) std::cout << "Random lens-source pairs: " << pair_totals[1] << std::endl;
         if (!pair_totals[1]) throw std::runtime_error("No random lens-source pairs");

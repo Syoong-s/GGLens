@@ -174,7 +174,7 @@ class FitProblem:
             self.response = np.asarray(response, dtype=float).reshape((len(self.r), 3))
             self.response_noise = np.asarray(response_noise, dtype=float).reshape((len(self.r), 3))
             if not np.all(np.isfinite(self.response)) or np.any(self.response[:, 2] <= 0):
-                raise ValueError("Missing or invalid PDF-SYM reduced-shear response; remeasure the catalog")
+                raise ValueError("Remeasure the catalog to obtain a valid reduced-shear response")
         self.photoz = options.get("photoz_kernel")
         self.projection = None
         domain = self.r
@@ -299,7 +299,7 @@ def reduced_shear_diagnostics(problem, posterior, best_index):
     amplification = np.maximum(np.abs(problem.response[:, 0])/problem.response[:, 2],
                                 np.abs(problem.response[:, 1])/problem.response[:, 2]**2)
     if np.any(amplification > 2):
-        warnings.append("Signed PDF-SYM response is strongly amplified; kappa limits alone do not ensure small truncation error")
+        warnings.append("Strong response amplification can increase truncation error even within the kappa limits")
     if np.max(third_scale/np.sqrt(np.diag(problem.cov))) > .1:
         warnings.append("Geometry-scaled third-order indicator exceeds 10% of an ESD error; tighten the weak domain or radial cut")
     diagnostics = {

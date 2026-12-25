@@ -233,7 +233,7 @@ def check_pipeline(root):
     galaxies = (root/"inputs/galaxies.dat").read_text().splitlines()
     # Duplicate one center, omit two, and include a center outside every source aperture.
     catalog = "".join(f"{row.split()[1]} 0 .36\n" for row in galaxies[2:]+galaxies[-1:])+"10 60 .36\n"
-    measure = CATALOG_SETTINGS + "[random_catalog]\nenabled = true\npath = random.dat\n"
+    measure = CATALOG_SETTINGS + "[measurement]\njackknife-weight = pair\n[random_catalog]\nenabled = true\npath = random.dat\n"
     def run(name, stage, settings, error=None):
         ini = root/f"{name}.ini"
         ini.write_text(f"[run]\noutput-dir = {name}\noutput = sample.dat\n"+settings)

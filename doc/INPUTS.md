@@ -1,10 +1,10 @@
 # Input catalogs
 
-Set `shear-list` and `group-entry` in `[run]`. The compiled default `list` reads `group-list`. Select `file` to read `group-file`. Both paths may stay in one INI. The reader opens only the selected input. Use plain text with one record per line.
+Set `shear-list` and `group-entry` in `[run]`. The compiled default `file` reads `group-file` as one table. Select `list` to read `group-list`. Both paths default to `group_catalogs.list`. Both paths may stay in one INI. The reader opens only the selected input. Use plain text with one record per line.
 
 ## Numeric validation
 
-The shear reader checks every nonempty `int-*` and `ext-*` mapping. With `group-entry = file`, the single group table reader also checks every nonempty `grp-*` mapping, including the ID and coordinates of inactive centers. A name, a position, or both enable validation even when the corresponding cut is disabled. Leave a mapping blank or omit it to ignore the column, provided no other mapping refers to it.
+The shear reader checks every nonempty `int-*` and `ext-*` mapping. With `group-entry = file`, the single group table reader also checks every nonempty `grp-*` mapping, including the ID and coordinates of inactive centers. A name, a position, or both enable validation even when the corresponding cut is disabled. Within a custom layout, leave a mapping blank or omit it to ignore the column, provided no other mapping refers to it. A section without selectors uses its compiled layout.
 
 Before selection, the reader skips the entire row if a mapped value is `NaN`, `+Inf`, `-Inf`, or has absolute value greater than `1e300`. Both `1e300` and `-1e300` pass this check. Missing or malformed mapped numbers stop the run, even if another field would exclude the row. The reader checks shear rows before counting duplicates. Single-table row IDs still count skipped data rows. The separate Group, Galaxy and Member files in list mode keep their own input rules.
 
@@ -140,7 +140,7 @@ poly_chi2 xc yc sigma nstar imax jmax half_light_flux half_light_area flag psf_F
 Supply source RA, Dec, and photo-z through `ext-ra`, `ext-dec`, and `ext-zp`. RA and Dec are in degrees with ranges `[0, 360)` and `[-90, 90]`. A minimal header can use the layout below.
 
 ```text
-# ra dec zphot g1 g2 de h1 h2 gf1 gf2
+# ra dec zphot g1 g2 de h1 h2 gf1 gf2 SNR_F
 ```
 
-For that layout use ``ext-ra = `ra` ``, ``ext-dec = `dec` ``, and ``ext-zp = `zphot` `` under `[external_columns]`. Under `[shear_columns]`, map the seven required `int-*` measurement keys by name, by one-based position, or with both selectors. For this header, ``int-g1 = `g1` ``, `int-g1 = 4` and ``int-g1 = `g1`, 4`` select the same column. The full example uses `EXT_RA`, `EXT_DEC`, and `ZPHOT` for the external fields in a combined catalog. Leave unused mappings blank and configure ranges under `[cut]`. [Shear columns and cuts](CONFIGURATION.md#shear-columns)
+For that layout use ``ext-ra = `ra` ``, ``ext-dec = `dec` ``, and ``ext-zp = `zphot` `` under `[external_columns]`. Under `[shear_columns]`, map the seven shear and FD inputs and ``int-SNR_F = `SNR_F` `` for the weighted mean. For this header, ``int-g1 = `g1` ``, `int-g1 = 4` and ``int-g1 = `g1`, 4`` select the same column. In the DES layout with SNR_F in column 32, `int-SNR_F = 32` works as well. If the catalog lacks SNR_F, omit that mapping and set both PDF minima to zero. [Shear columns and cuts](CONFIGURATION.md#shear-columns)

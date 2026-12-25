@@ -4,6 +4,7 @@
 #include "esd_defaults.hpp"
 #include "bcg_jackknife.hpp"
 #include "bcg_reduced_shear.hpp"
+#include <map>
 
 namespace bcg_esd {
 enum class JackknifeWeight : std::uint32_t { pair, equal };
@@ -46,8 +47,8 @@ struct RandomCatalog {
 struct Config {
     Stage stage = Stage::all;
     bcg::GroupEntry group_entry = defaults::group_entry;
-    std::string group_list = defaults::group_list, group_file, shear_list = defaults::shear_list;
-    std::string output = defaults::output, output_dir, cache = defaults::cache;
+    std::string group_list = defaults::group_list, group_file = defaults::group_file, shear_list = defaults::shear_list;
+    std::string output = defaults::output, output_dir = defaults::output_dir, cache = defaults::cache;
     std::string scratch_dir = defaults::scratch_dir;
     bcg::Center center = defaults::center;
     double zmin = defaults::zmin, zmax = defaults::zmax;
@@ -58,12 +59,15 @@ struct Config {
     int n_r_bins = defaults::n_r_bins, n_jack = defaults::n_jack, pdf_bins = defaults::pdf_bins;
     double pdf_search_scale = defaults::pdf_search_scale;
     int pdf_sparse_max_pairs = defaults::pdf_sparse_max_pairs;
+    int pdf_sparse_bins = defaults::pdf_sparse_bins;
+    int pdf_min_pairs = defaults::pdf_min_pairs, pdf_min_sources = defaults::pdf_min_sources;
+    double mean_snrf_scale = defaults::mean_snrf_scale, pdf_rise = defaults::pdf_rise;
     double pdf_sparse_rise = defaults::pdf_sparse_rise;
     std::optional<JackknifeWeight> jackknife_weight;
     int jackknife_max_failed = defaults::jackknife_max_failed;
     int memory_mib = defaults::memory_mib;
     bool fd_corrected = defaults::fd_corrected, self_calibrate = defaults::self_calibrate;
-    bool reduced_shear_response = true;
+    bool reduced_shear_response = defaults::reduced_shear_response;
     bool reduced_shear_diagnostics = false; // Save bounded pair samples for failed responses.
     std::string selfcal_weight = "row";
     int selfcal_fd_bins = defaults::selfcal_fd_bins, selfcal_pdf_bins = defaults::selfcal_pdf_bins;
@@ -81,9 +85,9 @@ struct Config {
     std::string hartlap_count = "regions", random_covariance = "separate";
     std::string boost_mode = "off", boost_response_file;
     std::string concentration_prior = "off", halo_bias_prior = "off", halofit_version = "original";
-    bool cross_null_test = false;
+    bool cross_null_test = defaults::cross_null_test;
     std::string concentration_json, bias_json, boost_json;
-    int reduced_shear_order = 2; // 0: historical shear model; 1/2: convergence expansion.
+    int reduced_shear_order = defaults::reduced_shear_order; // 0: shear model, 1/2: convergence expansion.
     double reduced_shear_max_kappa = 0.2; // Explicit centered-reference weak-domain prior.
     double reduced_shear_max_tail = 0.001; // Offset-prior probability bound for kappa > 0.5.
     std::string fit_python_path = defaults::fit_python_path;
@@ -92,7 +96,8 @@ struct Config {
     std::string fit_plot = defaults::fit_plot, plot_title = defaults::plot_title;
     std::string posterior_plot, fd_plot;
     bcg::LensColumns lens_columns = defaults::lens_columns;
-    bcg::GroupFileColumns group_file_columns;
+    bcg::GroupFileColumns group_file_columns{{bcg::CatalogDelimiter::whitespace, defaults::group_file_header},
+        bcg::MassFormat::log10, {}, bcg::StellarMassUnit::h2_msun, {}, {}};
     RandomCatalog random_catalog;
     PhotozConfig photoz;
     bcg::ShearColumns shear_columns; // int-* and ext-* mappings in the combined catalog.
@@ -107,6 +112,8 @@ struct Config {
         return bcg::cut_enabled(cuts.gf_lim) ? cuts.gf_lim : defaults::selfcal_fd_limit;
     }
     bool uses_pair_redshift_error() const { return dz_err_k != 0.0 && dz_err_k != -9999.0; }
+    bool sparse_pdf(std::int64_t pairs) const { return pairs > 0 && pairs <= pdf_sparse_max_pairs; }
+    int pdf_boundaries(std::int64_t pairs) const { return sparse_pdf(pairs) ? pdf_sparse_bins : pdf_bins; }
     // ==========================================
     // Function: memory_bytes
     // Method: Convert the rank-local MiB budget to an unsigned byte count.
@@ -184,7 +191,7 @@ struct FitInput {
     std::vector<double> photoz_kernel;
     std::uint64_t measurement_id = 0;
     std::string measurement_path;
-    JackknifeWeight weight = JackknifeWeight::pair;
+    JackknifeWeight weight = JackknifeWeight::equal;
     int jackknife_max_failed = defaults::jackknife_max_failed;
     std::string jackknife_failed_summary;
     bool hartlap_correction = defaults::hartlap_correction;
@@ -212,7 +219,7 @@ struct Measurement {
     bool beta_weighted = false;
     bool random_jackknife = true;
     std::vector<int> groups_per_region;
-    JackknifeWeight weight = JackknifeWeight::pair;
+    JackknifeWeight weight = JackknifeWeight::equal;
     bcg::ShearCalibration calibration;
     std::optional<std::array<FdLineFit, 2>> fd_fits;
     std::int64_t sources_after_cuts = 0, calibration_sources = -1, photometry_selected = -1;
@@ -250,9 +257,32 @@ struct LensBin {
     std::int64_t count = 0;
     LensMoments unique, pairs;
 };
+// Retain source identities only while an annulus can still qualify for the mean.
+// The main PDF spool and its 40-byte record layout stay unchanged.
+class Annulus final : public bcg::PairStore {
+    using Sky = std::array<double, 2>;
+    struct MeanInput { Sky sky; double snrf, beta, de; };
+    std::map<Sky, std::int64_t> multiplicity_;
+    std::vector<MeanInput> inputs_;
+    std::unique_ptr<bcg::BinaryWriter<MeanInput>> spill_;
+    std::string spill_path_;
+    bool pdf_only_ = false;
+    void discard_inputs();
+public:
+    Annulus(const std::string &path, std::size_t read_bytes, std::size_t write_bytes,
+            std::size_t lenses, std::shared_ptr<bcg::SourceMomentStore> sources)
+        : PairStore(path, read_bytes, write_bytes, lenses, 1, false, std::move(sources)),
+          spill_path_(path + ".mean") {}
+    std::int64_t total = 0;
+    bool use_mean = false;
+    // Called immediately after append/append_link, in the same order as scan().
+    void track(const bcg::Source &s, const bcg::LensGeometry &lens, const Config &cfg);
+    void select(const Config &cfg, MPI_Comm comm);
+    void measure_mean(Result &out, const LensStack &stack, const Config &cfg, MPI_Comm comm) const;
+};
 struct PairSpools {
     PhotozResult photoz;
-    std::vector<std::unique_ptr<bcg::PairStore>> real, random;
+    std::vector<std::unique_ptr<Annulus>> real, random;
     std::vector<LensBin> lens_bins;
     std::array<FdLineFit, 2> fd_fits{};
 };
@@ -268,7 +298,7 @@ PairSpools build_pair_spools(
 void record_parent_counts(Measurement &, const std::vector<bcg::Lens> &, const std::vector<bcg::Lens> &,
                           const LensStack &, const Config &);
 LensStack make_random_stack(const std::vector<bcg::Lens> &random_lenses, const LensStack &real_stack);
-Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
+Result measure_bin(Annulus &pairs, double low, double high, const LensStack &stack,
                    const Config &cfg, MPI_Comm comm, const std::string &response_diagnostic_path = {});
 Covariance jackknife_covariance(std::vector<Result> &results, int regions, JackknifeWeight weight,
                                 int max_failed, const std::vector<Result> &random, bool matched, bool separate,

@@ -143,8 +143,8 @@ def write_sample(root, layout):
 def load(root, launcher, ranks, center, settings, cache=False, error=None):
     cache_line = "cache = 'lenses #1.dat' # Keep the hash in the filename\n" if cache else ""
     (root / "run.ini").write_text(
-        f'[run]\ngroup-list = "catalogs.list" # Lens inputs\n{cache_line}'
-        f"[measurement]\ncenter = {center} # Group center\nn-r-bins = 12 # Radial bins\n{settings}"
+        f'[run]\ngroup-entry = list\ngroup-list = "catalogs.list" # Lens inputs\n{cache_line}'
+        f"[measurement]\nlogm-max = 14.2\ncenter = {center} # Group center\nn-r-bins = 12 # Radial bins\n{settings}"
     )
     result = subprocess.run(launcher(ranks), cwd=root, capture_output=True, text=True, timeout=30)
     if error is not None:
@@ -190,6 +190,7 @@ group-list = ignored.list
 group-file = direct.csv
 cache = direct.bin
 [measurement]
+logm-max = 14.2
 center = bcg
 [group_file_columns]
 fmt-delimiter = comma
@@ -250,11 +251,11 @@ grp-unused =
     assert "from cache" not in log and float(shifted[0][2]) == 7, log
     implicit, _ = run(settings.replace("grp-id = `ID`, 1", "grp-id ="), 4)
     assert [int(row[1]) for row in implicit] == [2, 4]
-    for entry in ("", "group-entry = list"):
-        run(settings.replace("group-entry = file", entry), error="ignored.list")
+    assert run(settings.replace("group-entry = file", ""))[0] == run(settings)[0]
+    run(settings.replace("group-entry = file", "group-entry = list"), error="ignored.list")
     run(settings.replace("group-entry = file", "group-entry = auto"), error="expected list or file")
-    run(settings.replace("group-file = direct.csv", ""), error="requires run.group-file")
-    run("[run]\ngroup-list =\n", error="requires run.group-list")
+    run(settings.replace("group-file = direct.csv", "group-file ="), error="requires run.group-file")
+    run("[run]\ngroup-entry = list\ngroup-list =\n", error="requires run.group-list")
     run(settings.replace("bcg-ra = 6", "bcg-ra = 7"), error="Group column assigned twice")
     run(settings.replace("grp-log-stellar-mass = 8", "grp-log-stellar-mass ="),
         error="Missing or empty column mapping group_file_columns.grp-log-stellar-mass")
@@ -263,8 +264,8 @@ grp-unused =
     run(settings.replace("grp-ra = 2", "grp-ra = `absent`"), error="Missing group header")
     run(settings.replace("grp-zp = 4, `Zp`", "grp-zp ="), error="group_file_columns.grp-zp")
     run(settings.replace("grp-bcg-ra", "grp-BCG_RA"), error="lowercase")
-    run("[measurement]\ncenter = group\n", error="requires group-entry=file")
-    run("[cut]\ncut-id = [`grp-id`, 1, 1]\n", error="requires group-entry=file")
+    run("[run]\ngroup-entry = list\n[measurement]\ncenter = group\n", error="requires group-entry=file")
+    run("[run]\ngroup-entry = list\n[cut]\ncut-id = [`grp-id`, 1, 1]\n", error="requires group-entry=file")
     no_star = settings.replace("center = bcg", "center = lwc").replace("grp-log-stellar-mass = 8", "")
     assert len(run(no_star + "[cut]\ncut-off = [`grp-unused`, null, null]\n")[0]) == 2
     run(no_star + "[cut]\ncut-star = [`grp-log-stellar-mass`, 10, null]\n", error="grp-log-stellar-mass")

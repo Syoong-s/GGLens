@@ -2,7 +2,7 @@
 
 ## Model definition
 
-The fit uses the BCG, LWC, and NWC conventions of Katsianis et al. Its baseline ESD is $\Delta\Sigma_\star+\Delta\Sigma_{\rm 1h}+\Delta\Sigma_{\rm 2h}$. By default, the predicted observable also includes the local PDF-SYM reduced-shear correction through the quadratic convergence term. The lens sample is fixed by the catalog redshift and mass cuts. The model mass is a fit parameter. [Katsianis et al., Section III and Appendix A](https://arxiv.org/abs/2207.12771) · [Reduced shear](REDUCED_SHEAR.md)
+The fit uses the BCG, LWC, and NWC conventions of Katsianis et al. Its baseline ESD is $\Delta\Sigma_\star+\Delta\Sigma_{\rm 1h}+\Delta\Sigma_{\rm 2h}$. The default fit uses this baseline. With saved response moments, `reduced-shear-order = 2` adds the correction through the quadratic convergence term. The lens sample is fixed by the catalog redshift and mass cuts. The model mass is a fit parameter. [Katsianis et al., Section III and Appendix A](https://arxiv.org/abs/2207.12771) · [Reduced shear](REDUCED_SHEAR.md)
 
 The fitting code works in comoving `Mpc/h` and `h Msun/pc²`. The mean matter density in these coordinate and mass units is $\bar\rho_{m,0}=2.77536627\times10^{11}\Omega_m$. The point-mass term for BCG uses the linear mean stellar mass of participating BCGs. The stack converts the input masses from `Msun` to numeric `Msun/h` by multiplying by `h`. Evaluate $\Delta\Sigma_\star=M_\star/(10^{12}\pi R^2)$. LWC and NWC pass zero for $M_\star$.
 
@@ -12,7 +12,7 @@ For $M=10^{\log_{10}M_{180m}}$, the code uses $r_{180m}=[3M/(4\pi\,180\bar\rho_{
 
 `nfw_projection` evaluates the analytic projected NFW surface-density kernel $F(x)$, with a series about $x=1$. `nfw_esd` computes the dimensionless excess as $2[\log(x/2)+H(x)]/x^2-F(x)$, using an algebraic rearrangement at small $x$ to limit cancellation.
 
-The one-halo mixture has weight $f_{\rm cen}$ on the centered profile and $1-f_{\rm cen}$ on the offset profile. The default offset distribution is Rayleigh with $R_{\rm sig}=\eta r_{180m}$. In units of $r_s$, the scale is $\sigma=\eta c$. Convolve the projected surface density with a two-dimensional isotropic Gaussian of that width. The angular integral uses a scaled modified Bessel function of order zero. Use 96-point Gauss–Legendre integration, then integrate the smoothed surface density inside the aperture before subtracting the local value. The offset ESD is tabulated at 128 logarithmic offsets and 640 logarithmic radii and interpolated with a bivariate spline. Use the centered limit below the tabulated offset range. [NFW kernels](../code/script/esd_nfw.py) · [Model assembly](../code/script/esd_fit.py)
+The one-halo mixture has weight $f_{\rm cen}$ on the centered profile and $1-f_{\rm cen}$ on the offset profile. The default offset distribution is Rayleigh with $R_{\rm sig}=\eta r_{180m}$ and an upper cutoff at $R_{\rm sig}$. In units of $r_s$, the scale is $\sigma=\eta c$. For `offset-truncated = false`, convolve the projected surface density with a two-dimensional isotropic Gaussian of that width. The angular integral uses a scaled modified Bessel function of order zero. Use 96-point Gauss–Legendre integration, then integrate the smoothed surface density inside the aperture before subtracting the local value. The offset ESD is tabulated at 128 logarithmic offsets and 640 logarithmic radii and interpolated with a bivariate spline. Use the centered limit below the tabulated offset range. [NFW kernels](../code/script/esd_nfw.py) · [Model assembly](../code/script/esd_fit.py)
 
 The alternative `rsig-prior = rs` samples $s=R_{\rm sig}/r_s$ directly, with $\sigma=s$. A flat prior on $s$ and a flat prior on $\eta$ induce different measures because $s=c\eta$. Each uses its own native bounds, with no Jacobian needed in the native parameterization.
 
@@ -47,7 +47,7 @@ The Gaussian uses the complete covariance submatrix. For $LL^T=C$, the baseline 
 | $\log_{10}(M_{180m}/[h^{-1}M_\odot])$ | `(12, 16)` |
 | $c$ | `(1, 20)` |
 | $f_{\rm cen}$ | `(0, 1)` |
-| $\eta=R_{\rm sig}/r_{180m}$ | `(0, 1)` |
+| $\eta=R_{\rm sig}/r_{180m}$ | `(0, 3)` |
 | $b_h$ | `(0.3, 10)` |
 
 `fit_esd` assigns contiguous ensemble indexes to MPI ranks. Each assigned ensemble initializes its NumPy generator from the configured seed and ensemble index and evaluates the log probability in batches through emcee. The pilot uses 70% stretch, 25% differential evolution and 5% uniform independent moves for `min(4096, steps)` steps. The second half trains up to eight local Gaussian components after a logit transform of the bounded coordinates. Each production run starts from fresh finite prior draws with a fixed mixture of 18% stretch, 22% differential evolution and 60% independent proposals. The independent density combines the fitted mixture and 5% uniform support. The Metropolis correction includes its full reverse-to-forward ratio and the logit Jacobian. The pilot contributes no saved draws. [Proposal and diagnostics](../code/script/esd_sampler.py)

@@ -140,7 +140,8 @@ struct Search {
     // Function: update
     // Method: Advance one search while sharing final vertex checks between solvers.
     // ==========================================
-    void update(const std::vector<double> &grid, const std::vector<double> &cost, double sparse_rise) {
+    void update(const std::vector<double> &grid, const std::vector<double> &cost,
+                double sparse_rise, double ordinary_rise) {
         if (phase == Phase::local) return localize(grid, cost, sparse_rise);
         if (phase == Phase::bracket) {
             const auto interior = *std::min_element(cost.begin()+1, cost.end()-1);
@@ -156,7 +157,7 @@ struct Search {
                 phase = Phase::done;
             }
         } else if (phase == Phase::shrink) {
-            const bool left = cost[0] > cost[1]+20, right = cost[2] > cost[1]+20;
+            const bool left = cost[0] > cost[1]+ordinary_rise, right = cost[2] > cost[1]+ordinary_rise;
             if (!left && !right) {
                 phase = Phase::fit;
             } else {
@@ -202,7 +203,7 @@ std::vector<double> trials(Phase phase, double lo, double hi) {
 // ==========================================
 std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
     const std::vector<int> &labels, const ReplicaPdf &pdf, double search_scale, MPI_Comm comm,
-    double sparse_rise) {
+    double sparse_rise, double ordinary_rise) {
     const Phase start = sparse_rise > 0 ? Phase::local : Phase::bracket;
     const auto size = pdf.removed.size() + 1;
     const auto intervals = replica_intervals(pairs, labels, size, search_scale, comm);
@@ -240,7 +241,7 @@ std::array<std::vector<ReplicaFit>, 2> fit_replica_pdf(const PairStore &pairs,
         for (std::size_t j = 0; j < jobs.size(); ++j) {
             const auto &job = jobs[j];
             for (std::size_t row = 0; row < job.slots.size(); ++row)
-                states[job.component][job.slots[row]].update(job.grid, costs[j][row], sparse_rise);
+                states[job.component][job.slots[row]].update(job.grid, costs[j][row], sparse_rise, ordinary_rise);
         }
     }
     std::array<std::vector<ReplicaFit>,2> fits;

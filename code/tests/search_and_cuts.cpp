@@ -60,6 +60,13 @@ int main(int argc, char **argv) {
         const auto cfg = bcg_esd::load_config(argv[1], MPI_COMM_WORLD, argv[2]);
         const auto &c = cfg.cuts;
         if (rank == 0) {
+            std::cout << "defaults " << (cfg.group_entry == bcg::GroupEntry::file)
+                      << ' ' << cfg.group_file << ' ' << cfg.output_dir << ' ' << cfg.group_file_columns.text.header
+                      << ' ' << cfg.mmin << ' ' << cfg.mmax << ' ' << cfg.rmin << ' ' << cfg.rmax << ' ' << cfg.n_r_bins
+                      << ' ' << cfg.pdf_sparse_max_pairs << ' ' << cfg.reduced_shear_response
+                      << ' ' << cfg.offset_truncated << ' ' << cfg.rsig_prior << ' ' << cfg.prior_max[3]
+                      << ' ' << cfg.cross_null_test << ' ' << cfg.reduced_shear_order << ' ' << cfg.fit_walkers
+                      << ' ' << cfg.fit_steps << ' ' << cfg.fit_burn << ' ' << cfg.fit_ensembles << '\n';
             std::cout << "scales " << cfg.pdf_search_scale << ' ' << cfg.selfcal_search_scale
                       << "\nfd " << c.gf_lim << ' ' << cfg.fd_limit() << "\ncuts";
             for (const double value : {c.max_dup, c.star_bar_mltp, c.expo_bar_mltp})

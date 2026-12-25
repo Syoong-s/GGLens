@@ -130,8 +130,9 @@ def check(root, exe, launcher):
     assert struct.unpack_from("<I", saved, 8)[0] == 8
     assert saved[12:len(raw)-8] == raw[12:-8]
 
-    direct = "group-entry = file\ngroup-file = one.dat\n"+MEASURE+"""
+    direct = MEASURE.replace("group-entry = list", "group-entry = file\ngroup-file = one.dat")+"""
 [group_file_columns]
+fmt-header = false
 grp-id = 1
 grp-bcg-ra = 2
 grp-bcg-dec = 3

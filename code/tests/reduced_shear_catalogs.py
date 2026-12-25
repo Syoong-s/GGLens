@@ -134,10 +134,13 @@ def main():
 stage = measure
 output-dir = {run_name}
 output = sample.dat
+group-entry = list
 group-list = inputs/groups.list
 shear-list = inputs/shear.list
 memory-mb = 64
 [measurement]
+logm-max = 14.2
+reduced-shear-response = true
 r-min = 0.5
 r-max = 1.5
 n-r-bins = 1
@@ -179,7 +182,7 @@ self-calibrate = false
                               "measured beta agrees with the independent SI/IAU calculation at stored precision")
                         disabled = run_name+"-off"
                         config.write_text(settings.replace(run_name, disabled).replace(
-                            "[measurement]\n", "[measurement]\nreduced-shear-response = false\n"))
+                            "reduced-shear-response = true", "reduced-shear-response = false"))
                         off_run = subprocess.run(command+[str(config)], cwd=work, capture_output=True,
                                                  text=True, timeout=120, env=os.environ)
                         (output/(disabled+".txt")).write_text(off_run.stdout+off_run.stderr)

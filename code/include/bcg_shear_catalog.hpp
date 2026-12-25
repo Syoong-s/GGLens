@@ -18,6 +18,7 @@ struct ShearRow {
         half_light_flux, half_light_area, psf_fwhm, count
     };
     std::array<double, count> values{};
+    double snrf = std::numeric_limits<double>::quiet_NaN();
     bool passes_column_cuts = true;
 };
 
@@ -29,6 +30,7 @@ struct ShearLayout {
     struct Column {
         int destination = -1;
         bool copy_bar_magnitude = false;
+        bool copy_snrf = false;
         bool mapped = false;
         bool expression_input = false;
     };

@@ -61,6 +61,8 @@ Run `make -C code test-catalogs` with an MPI installation that can launch four r
 
 Run `make -C code test-search-and-cuts` to check INI coverage, both search scales, first-header mapping, compiled expressions, and source selection on one and three MPI ranks. The test uses the Python standard library and builds the probe with the same C++17/MPI toolchain as the production executable. The local validation used GCC 15.2.0, Open MPI 5.0.10, and Python 3.12.13.
 
+Run `make -C code test-annuli` to compare full and deleted SNR_F means with direct sums on one and three MPI ranks. This exercises shared sources across files and lenses, the direct and indexed pair stores, response moments, random catalogs, and the configurable PDF limits. It also reconstructs the joint covariance and verifies the likelihood for mixed annuli with both jackknife weights. This target uses the same fit dependencies as `test-stages`.
+
 Run `make -C code test-stages` with the fit dependencies and two MPI ranks. It checks the lossless archive round trip, combined and split runs, both jackknife covariances, offline rendering, and rejection of unsupported inputs. Set `FQ_GGLENS_TEST_PYTHON_PATH` if the embedded interpreter needs an additional package directory.
 
 | Area | Reference check |

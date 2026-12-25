@@ -154,9 +154,8 @@ LensStack make_lens_stack(const std::vector<bcg::Lens> &lenses, PairSpools &spoo
     auto sparse = active;
     for (std::size_t j = 0; j < spools.real.size(); ++j) {
         auto &bin = spools.real[j];
-        auto count = bin->count;
-        MPI_Allreduce(MPI_IN_PLACE, &count, 1, MPI_INT64_T, MPI_SUM, comm);
-        auto &mask = count >= cfg.pdf_bins + 1LL ? active : sparse;
+        const bool usable = bin->use_mean || bin->total > cfg.pdf_boundaries(bin->total);
+        auto &mask = usable ? active : sparse;
         for (std::size_t i = 0; i < mask.size(); ++i) mask[i] |= bin->present[i];
         // Reduce the actual membership bits before releasing them, so a lens matched
         // on multiple ranks appears exactly once in the unweighted statistics.

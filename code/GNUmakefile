@@ -24,6 +24,9 @@ test-search-and-cuts: $(SELECTION_TEST)
 test-stages: $(TARGET)
 	$(PYTHON) tests/stages.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
 
+test-annuli: $(TARGET)
+	$(PYTHON) tests/annulus_estimators.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
+
 test-photoz: $(TARGET)
 	$(PYTHON) tests/photoz.py $(TARGET) $(MPIEXEC) $(MPIEXEC_FLAGS)
 
@@ -47,4 +50,4 @@ clean: clean-tests
 clean-tests:
 	rm -f $(CATALOG_TEST) $(SELECTION_TEST) $(BUILD_DIR)/des_source_sample $(BUILD_DIR)/dr8_richness
 
-.PHONY: test-photoz test-des-sources test-dr8-lenses test-catalogs test-search-and-cuts test-stages test-systematics clean-tests
+.PHONY: test-photoz test-des-sources test-dr8-lenses test-catalogs test-search-and-cuts test-stages test-annuli test-systematics clean-tests

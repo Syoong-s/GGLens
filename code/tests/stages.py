@@ -23,10 +23,13 @@ h = 0.7
 """
 
 CATALOG_SETTINGS = f"""\
+group-entry = list
 group-list = inputs/groups.list
 shear-list = inputs/shear.list
 memory-mb = 64
 [measurement]
+logm-max = 14.2
+reduced-shear-response = true
 r-min = 0.2
 r-max = 25.6
 n-r-bins = 7
@@ -113,19 +116,21 @@ def load_measurement(path, with_response=False, with_random=False):
     names = ("beta1", "beta2", "beta_min", "beta_max", "information", "noise_information",
              "bandwidth_change", "response_change")
     for _ in range(n):
-        status, constant, pilot_count, *values, bandwidth_count = response_header.unpack_from(data, offset)
+        status, flags, pilot_count, *values, bandwidth_count = response_header.unpack_from(data, offset)
         offset += response_header.size
         bandwidths = np.frombuffer(data, dtype="<f8", count=bandwidth_count, offset=offset)
         offset += bandwidths.nbytes
         coefficients = np.frombuffer(data, dtype="<f8", count=2*regions, offset=offset).reshape(2, regions)
         offset += coefficients.nbytes
-        assert 0 <= status <= 7 and constant in (0, 1) and pilot_count >= 0
+        assert 0 <= status <= 7 and 0 <= flags <= 3 and pilot_count >= 0
+        constant = flags & 1
         if status == 0:
             assert np.isfinite(values[:4]).all() and 0 < values[2] <= values[3]
             if constant:
                 assert values[0] == values[2] == values[3]
                 assert values[1] == values[0]**2
-        response.append(dict(status=status, constant_beta=bool(constant), pilot_count=pilot_count,
+        response.append(dict(status=status, constant_beta=bool(constant), analytic_mean=bool(flags & 2),
+                             pilot_count=pilot_count,
                              bandwidths=bandwidths, replicas=coefficients, **dict(zip(names, values))))
     if version >= 6:
         mode, pixel_scale = struct.unpack_from("<Id", data, offset)
@@ -193,7 +198,7 @@ def check_single_group(root, run):
     # The single table does not carry the optional Galaxy photometry code.
     run("triple", common + "triple\n" + CATALOG_SETTINGS +
         "[galaxy_columns]\nphotometry-select = 0\n", "--stage", "measure")
-    direct = "group-entry = file\ngroup-file = inputs/one.dat\n" + CATALOG_SETTINGS
+    direct = CATALOG_SETTINGS.replace("group-entry = list", "group-entry = file\ngroup-file = inputs/one.dat")
     direct += """[group_file_columns]
 fmt-header = false
 grp-id = 1
@@ -270,7 +275,8 @@ def check_sparse_lens(root, run):
     (inputs / "sparse.list").write_text("sources0.dat\nsparse.dat\n")
     run("sparse", "[run]\nstage = measure\noutput-dir = sparse\noutput = sample.dat\n"
         + CATALOG_SETTINGS.replace("inputs/shear.list", "inputs/sparse.list")
-        .replace("inputs/groups.list", "inputs/sparse-groups.list"), ranks=3)
+        .replace("inputs/groups.list", "inputs/sparse-groups.list")
+        + "[measurement]\npdf-min-pairs = 0\npdf-min-sources = 0\n", ranks=3)
     snapshot = measurement_path(root / "sparse")
     groups, _, _, _, _, bins, replicas, removed = load_measurement(snapshot)
     assert groups.sum() == 15 and bins["count"][2] == 1
@@ -318,7 +324,7 @@ def check_photometric_selection(root, run):
     repeats = 6
     for i in range(2):
         header, *sources = (inputs / f"sources{i}.dat").read_text().splitlines()
-        header += " mag_g mag_r unused magerr_g magerr_r zp_err locus half_light_flux half_light_area psf_fwhm score mash"
+        header += " mag_g mag_r unused magerr_g magerr_r zp_err locus half_light_flux half_light_area psf_fwhm score mash SNR_F"
         rows = [header]
         for source, (mag_g, mag_r, err_g, err_r, zp_err, zp) in zip(sources, cases * repeats):
             values = source.split()
@@ -326,7 +332,7 @@ def check_photometric_selection(root, run):
             score = -999 if zp == 0.79 else -1000
             mash = 2 if zp == 0.81 else 1
             rows.append(" ".join(values) +
-                        f" {mag_g} {mag_r} unused {err_g} {err_r} {zp_err} 35 100 16 0.25 {score} {mash}")
+                        f" {mag_g} {mag_r} unused {err_g} {err_r} {zp_err} 35 100 16 0.25 {score} {mash} 7")
         (inputs / f"photometry{i}.dat").write_text("\n".join(rows) + "\n")
     (inputs / "photometry.list").write_text("photometry0.dat\nphotometry1.dat\n")
 
@@ -347,6 +353,7 @@ ext-score = `score`
 """).replace("[shear_columns]\n", """\
 [shear_columns]
 int-half_light_flux = `half_light_flux`
+int-SNR_F = `SNR_F`
 int-half_light_area = `half_light_area`
 int-psf_FWHM = `psf_fwhm`
 """) + """\
@@ -538,7 +545,8 @@ def check_fd_pull(root, run):
     log = run("fd-pull-missing", settings, "--stage", "pull")
     assert "missing point table" in log
     assert {p.name for p in output.parent.iterdir() if p.is_file()} == {
-        "refitted.dat", "refitted_fit.png", "refitted_posterior.png"
+        "refitted.dat", "refitted_fit.png", "refitted_posterior.png",
+        "refitted_diagnostics.tsv", "refitted_covariance.npz"
     }
     points.write_bytes(original_points)
 
@@ -806,15 +814,17 @@ def main():
         check_fd_points(root, run)
         combined = root / "combined"
         run("combined", "[run]\noutput-dir = combined\noutput = sample.dat\ncache = combined/cache/lenses.dat\n"
-            + CATALOG_SETTINGS + FIT_SETTINGS)
-        displays = {"sample.dat", "sample_fit.png", "sample_posterior.png"}
+            + CATALOG_SETTINGS + "[measurement]\njackknife-weight = pair\n" + FIT_SETTINGS)
+        displays = {"sample.dat", "sample_fit.png", "sample_posterior.png",
+                    "sample_diagnostics.tsv", "sample_covariance.npz"}
         assert {path.name for path in combined.iterdir() if path.is_file()} == displays
         assert {path.name for path in (combined / "fit" / "sample").iterdir()} == {
             "sample_chain.bin", "sample_profile_draws.bin"
         }
 
         measured = run("measurement", "[run]\nstage = measure\noutput-dir = measure only\noutput = sample.dat\n"
-                       + CATALOG_SETTINGS + "[fit]\nwalkers = 1\n[plots]\nesd-plot = unused.svg\n")
+                       + CATALOG_SETTINGS + "[measurement]\njackknife-weight = pair\n"
+                       + "[fit]\nwalkers = 1\n[plots]\nesd-plot = unused.svg\n")
         assert "Measuring bin" in measured and "CAMB" not in measured
         measure_dir = root / "measure only"
         snapshot = measurement_path(measure_dir)

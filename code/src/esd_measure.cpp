@@ -24,9 +24,9 @@ std::uint64_t response_work_bytes(int boundaries, int regions, int ranks, bool d
 } // namespace
 // ==========================================
 // Function: measure_bin
-// Method: Measure full and delete-one tangential and cross PDF_SYM estimates in one radial bin.
+// Method: Keep the full-annulus estimator fixed across components and deletions.
 // ==========================================
-Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensStack &stack,
+Result measure_bin(Annulus &pairs, double low, double high, const LensStack &stack,
                    const Config &cfg, MPI_Comm comm, const std::string &response_diagnostic_path) {
     Result out;
     const int regions = stack.sample.regions;
@@ -34,7 +34,7 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
     out.high = high;
     out.tangential_replicas.assign(regions, out.measured);
     out.cross_replicas.assign(regions, out.measured);
-    MPI_Allreduce(&pairs.count, &out.count, 1, MPI_INT64_T, MPI_SUM, comm);
+    out.count = pairs.total;
     if (out.count == 0) {
         out.removed_pairs.assign(regions, 0);
         for (auto &status : out.pdf_status) status.assign(regions+1, bcg::PdfStatus::too_few);
@@ -44,25 +44,34 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
     double global_logr = 0;
     MPI_Allreduce(&pairs.log_radius_sum, &global_logr, 1, MPI_DOUBLE, MPI_SUM, comm);
     out.effective = std::exp(global_logr / out.count);
+    if (pairs.use_mean) {
+        pairs.measure_mean(out, stack, cfg, comm);
+        return out;
+    }
+    const int boundaries = cfg.pdf_boundaries(out.count);
+    const double rise = cfg.sparse_pdf(out.count) ? cfg.pdf_sparse_rise : 0.;
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    if (!rank) std::cout << "  [flag] estimator=" << (rise ? "local" : "ordinary")
+                         << " PDF-SYM boundaries=" << boundaries << " rise="
+                         << (rise ? rise : cfg.pdf_rise) << std::endl;
 
     // Both components share the histogram and cache allowance. The decoder
     // separately keeps only one source chunk and one read buffer.
     const auto budget = cfg.memory_bytes();
     const auto histogram_bytes = 2 * (static_cast<std::uint64_t>(regions) + 1) *
-        bcg::pdf_histogram_bytes_per_slot(cfg.pdf_bins);
+        bcg::pdf_histogram_bytes_per_slot(boundaries);
     int ranks = 0;
     MPI_Comm_size(comm,&ranks);
     const auto response_bytes = cfg.reduced_shear_response
-        ? response_work_bytes(cfg.pdf_bins,regions,ranks,!response_diagnostic_path.empty()) : 0;
+        ? response_work_bytes(boundaries,regions,ranks,!response_diagnostic_path.empty()) : 0;
     const auto working_bytes = std::max(histogram_bytes,response_bytes);
     if (working_bytes > budget / 2)
         throw std::runtime_error("PDF/response work arrays exceed run.memory-mb budget");
     const auto cache_bytes = budget / 2 - static_cast<std::size_t>(working_bytes);
     pairs.prepare_scan(pairs.indexed() ? std::min(cache_bytes, budget / 8) : cache_bytes);
-    auto pdf = bcg::prepare_replica_pdf(pairs, stack.labels, regions, out.count, cfg.pdf_bins, comm);
-    // Choose once per full annulus. All its deletions and both components use the same solver.
-    const double rise = out.count <= cfg.pdf_sparse_max_pairs ? cfg.pdf_sparse_rise : 0.;
-    const auto estimates = bcg::fit_replica_pdf(pairs, stack.labels, pdf, cfg.pdf_search_scale, comm, rise);
+    auto pdf = bcg::prepare_replica_pdf(pairs, stack.labels, regions, out.count, boundaries, comm);
+    const auto estimates = bcg::fit_replica_pdf(pairs, stack.labels, pdf, cfg.pdf_search_scale, comm, rise, cfg.pdf_rise);
     if (cfg.reduced_shear_response)
         out.reduced_shear = bcg::measure_reduced_shear_response(pairs,stack.labels,pdf.edges[0][0],
                                                               estimates[0][0],regions,comm);
@@ -73,8 +82,6 @@ Result measure_bin(bcg::PairStore &pairs, double low, double high, const LensSta
     out.removed_pairs = std::move(pdf.removed);
     out.measured = estimates[0][0].value;
     out.cross = estimates[1][0].value;
-    int rank = 0;
-    MPI_Comm_rank(comm, &rank);
     for (int c = 0; c < 2; ++c) {
         auto &replicas = c ? out.cross_replicas : out.tangential_replicas;
         auto &status = out.pdf_status[c];

@@ -30,7 +30,24 @@ Each radial bin tracks the pair count, summed log radius, and a lens participati
 
 The two component histograms and the projected pair cache share up to half of `memory-mb`. An indexed bin can cache projected pairs up to one eighth of `memory-mb` within that allowance. Larger indexed bins keep their compressed layout on disk and stream the uncached pairs into the statistic. The program removes completed bin files and drops the shared source table when the last indexed bin releases it.
 
-Build the region list from the union of lenses in radial bins with enough global pairs. NGC and SGC contribute to one sky sample. Rank 0 seeds spherical k-means with a fixed-seed sample, up to the requested count or the number of eligible lenses. Worker ranks assign by maximum dot product and reduce the vector sums. Lloyd iterations stop when the labels stabilize or reach 32 iterations. Empty regions are removed and labels are compacted. Every radius uses the same sky regions. A lens seen only in bins with too few pairs contributes its deleted pair count to the nearest populated region. The fitted lens sample uses the lenses in eligible bins. The fixed fit inputs use the same lens sample and average over lenses with equal weight. [Scratch code](../code/src/bcg_stream.cpp) · [Pair store](../code/src/bcg_pair_store.cpp) · [Region assignment](../code/src/esd_regions.cpp)
+Build the region list from the union of lenses in nonempty mean bins and PDF bins with at least as many pairs as magnitude intervals for their solver. NGC and SGC contribute to one sky sample. Rank 0 seeds spherical k-means with a fixed-seed sample, up to the requested count or the number of eligible lenses. Worker ranks assign by maximum dot product and reduce the vector sums. Lloyd iterations stop when the labels stabilize or reach 32 iterations. Empty regions are removed and labels are compacted. Every radius uses the same sky regions. A lens seen only in bins with too few pairs contributes its deleted pair count to the nearest populated region. The fitted lens sample uses the lenses in eligible bins. The fixed fit inputs use the same lens sample and average over lenses with equal weight. [Scratch code](../code/src/bcg_stream.cpp) · [Pair store](../code/src/bcg_pair_store.cpp) · [Region assignment](../code/src/esd_regions.cpp)
+
+## SNR_F mean
+
+The full annulus selects the mean when $N_{\rm pair}<$ `pdf-min-pairs` (160) or $N_{\rm src}<$ `pdf-min-sources` (80). Each minimum may be zero. Empty annuli remain invalid. An exact pair of catalog coordinates (`ext-ra`, `ext-dec`) identifies a source across ranks, lenses and exposures within this annulus. The source count and method are independent of the measured shear.
+
+For source $s$ with $n_s$ pairs in the **full** annulus and observation $i$, let $x_i=\mathrm{SNR}_{F,i}/q$, where `mean-snrf-scale` sets $q$ (default 7). Both components use the unrotated normalization $N_i=de_i$. Only the calibrated numerator is rotated into the selected component.
+
+$$
+w_i=\frac{x_i^2}{1+n_s x_i^4},\qquad
+\widehat{\Delta\Sigma}_a=
+\frac{\sum_i w_i\beta_i G_{a,i}}{\sum_i w_i\beta_i^2 N_i},
+\quad a\in\{t,\times\}.
+$$
+
+The reducer keeps the pair weights fixed for delete-one samples and subtracts the contributions of the deleted sky region. A nonpositive denominator or a nonfinite ratio invalidates that estimate. An empty deletion sample gets the too-few status. Failed replicas remain available to the normal covariance checks, with no fallback solver.
+
+Reaching both minima on a single rank already guarantees PDF-SYM globally. At that point the rank discards the mean inputs. Otherwise the code merges position multiplicities over MPI before constructing the sky partitions. Long runs of repeated positions use a bounded scratch stream aligned with the calibrated pair scan. Real and random stacks are evaluated separately. [Mean implementation](../code/src/esd_mean.cpp)
 
 ## PDF_SYM estimates
 
@@ -41,7 +58,7 @@ $$
 \frac{(N_{b,+}-N_{b,-})^2}{2N_{b,\mathrm{total}}}.
 $$
 
-Only populated bins contribute. The full sample and each retained sample select their own global order statistics in $|G|$. A distributed byte-wise selection counts only prefixes containing requested boundaries. Rank $i\lfloor N/B\rfloor$ gives internal boundary $i$ for $B=$ `pdf-bins + 1` magnitude bins. This agrees with the single-rank ShapeNoise initialization and is independent of MPI partitioning. Tied magnitudes can give repeated boundaries.
+Only populated bins contribute. The full sample and each retained sample select their own global order statistics in $|G|$. A distributed byte-wise selection counts only prefixes containing requested boundaries. Rank $i\lfloor N/B\rfloor$ gives internal boundary $i$ for $B=$ `pdf-bins + 1` ordinary or `pdf-sparse-bins + 1` local magnitude intervals. This agrees with the single-rank ShapeNoise initialization and is independent of MPI partitioning. Tied magnitudes can give repeated boundaries.
 
 Each component of the full sample and every retained sample independently computes
 
@@ -52,9 +69,9 @@ $$
 
 The initial interval is $[s_{\mathrm{mean}}-k w_{\mathrm{seed}},s_{\mathrm{mean}}+k w_{\mathrm{seed}}]$, with `[measurement] pdf-search-scale` supplying $k$ (default $10$). The sums use the actual retained pairs, including signed responses. An undefined mean, a nonpositive or nonfinite seed width, or an unrepresentable interval returns the invalid-curve status.
 
-`pdf-sparse-max-pairs` applies to the full annulus count, including equality. A positive threshold selects the sparse search for both components and every deletion of a qualifying annulus. The default is 1000 and zero disables the sparse search. The sparse solver evaluates 193 equally spaced trials, smooths only the interior costs with weights $(1,2,1)/4$, and follows the connected interval around the lowest smoothed point out to `pdf-sparse-rise` on both sides (default 5). Disconnected minima are counted in the log. Missing crossings expand the affected sides by the current span up to four times. A bracket narrower than 24 grid intervals is padded and rescanned at higher resolution, with at most 12 localization passes. The final 200-point quadratic uses fresh raw costs between the crossings. Failed searches keep the existing failure statuses.
+After the mean check, `pdf-sparse-max-pairs` applies to the full annulus count, including equality. A positive threshold selects the sparse search for both components and every deletion of a qualifying annulus. The default is 3000 and zero disables the sparse search. The sparse solver evaluates 193 equally spaced trials, smooths only the interior costs with weights $(1,2,1)/4$, and follows the connected interval around the lowest smoothed point out to `pdf-sparse-rise` on both sides (default 5). Disconnected minima are counted in the log. Missing crossings expand the affected sides by the current span up to four times. A bracket narrower than 24 grid intervals is padded and rescanned at higher resolution, with at most 12 localization passes. The final 200-point quadratic uses fresh raw costs between the crossings. Failed searches keep the existing failure statuses.
 
-For other annuli the original solver expands an unbracketed interval and compares the two quarter-point costs to the midpoint. Each side whose cost exceeds the midpoint by 20 contracts to its quarter point. The final fit uses 200 uniformly spaced trials, with the quadratic solved in local scaled coordinates and its vertex mapped directly back to ESD units. The existing positive-curvature and finite interior-vertex requirements remain. The returned vertex is not evaluated with another sign-count scan and no additional cost or stability acceptance gate is applied.
+For other annuli the original solver expands an unbracketed interval and compares the two quarter-point costs to the midpoint. Each side whose cost exceeds the midpoint by `pdf-rise` (default 20) contracts to its quarter point. The final fit uses 200 uniformly spaced trials, with the quadratic solved in local scaled coordinates and its vertex mapped directly back to ESD units. The existing positive-curvature and finite interior-vertex requirements remain. The returned vertex is not evaluated with another sign-count scan and no additional cost or stability acceptance gate is applied.
 
 Each bin stores one status per component for the full sample and each deletion. Codes 0, 1, 2 and 3 represent success, too few pairs, failure to bracket and an invalid seed, quadratic or contracted interval. Deleting a region with zero pairs returns the full fit exactly.
 
@@ -62,7 +79,7 @@ Samples requesting identical trials share the pair scan. The union of their magn
 
 ## Full radial covariance
 
-The default `jackknife-weight = pair` uses the deleted pair fraction $f_{ki}$ for sky region $k$ in radial bin $i$, with $m_i$ populated regions. For full ESD $d_i$ and retained ESD $d_{i,-k}$, the unequal-group pseudovalue and its center are
+The default `jackknife-weight = equal` centers the deletion values across all sky regions. The option `jackknife-weight = pair` uses the deleted pair fraction $f_{ki}$ for sky region $k$ in radial bin $i$, with $m_i$ populated regions. For full ESD $d_i$ and retained ESD $d_{i,-k}$, the unequal-group pseudovalue and its center are
 
 $$
 p_{ki}=d_i+\frac{1-f_{ki}}{f_{ki}}(d_i-d_{i,-k}),\qquad

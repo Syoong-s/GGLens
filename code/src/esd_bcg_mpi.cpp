@@ -51,7 +51,8 @@ void finish_response_diagnostics(const std::string &directory, const bcg_esd::Co
             << "bin\tpairs\tstatus\tsample_file\n";
         for (std::size_t i = 0; i < measurement.bins.size(); ++i) {
             const auto &bin = measurement.bins[i];
-            const bool saved = bin.count > 0 && bin.reduced_shear.status != bcg::ReducedShearStatus::valid;
+            const bool saved = bin.count > 0 && !bin.reduced_shear.analytic_mean &&
+                               bin.reduced_shear.status != bcg::ReducedShearStatus::valid;
             out << i+1 << '\t' << bin.count << '\t'
                 << bcg::reduced_shear_status_name(bin.reduced_shear.status) << '\t'
                 << (saved ? "bin_"+std::to_string(i+1)+".tsv" : "-") << '\n';
@@ -115,7 +116,7 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     if (!rank && !random_lenses.empty())
         bcg_esd::record_parent_counts(measurement, lenses, random_lenses, stack, cfg);
     measurement.random_jackknife = cfg.random_catalog.jackknife;
-    // An empty stack requests only the full PDF-SYM fit, without region labels.
+    // An empty stack requests only the full estimate, without region labels.
     bcg_esd::LensStack random_stack;
     if (!random_lenses.empty()) {
         if (measurement.random_jackknife)
@@ -160,7 +161,7 @@ void measure(bcg_esd::Config &cfg, MPI_Comm comm) {
     measurement.groups_per_region = std::move(stack.groups_per_region);
     measurement.photometry_selected = stack.photometry_selected;
     measurement.requested_regions = cfg.n_jack;
-    measurement.weight = cfg.jackknife_weight.value_or(bcg_esd::JackknifeWeight::pair);
+    measurement.weight = cfg.jackknife_weight.value_or(bcg_esd::JackknifeWeight::equal);
     measurement.fd_restored = cfg.fd_corrected;
     measurement.calibration = cfg.calibration;
     if (cfg.self_calibrate) {

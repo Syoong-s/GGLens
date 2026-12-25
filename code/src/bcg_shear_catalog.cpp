@@ -30,6 +30,9 @@ ShearLayout detect_shear_layout(const std::string &path, const ShearColumns &she
     ShearLayout layout;
     layout.columns.resize(header_columns.size());
     for (const auto &entry : mapped) layout.columns[entry.second].mapped = true;
+    // A PDF-only catalogue need not supply SNR_F. Require it only if a mean is selected.
+    if (const auto it = mapped.find("int-SNR_F"); it != mapped.end())
+        layout.columns[it->second].copy_snrf = true;
     const auto resolve = [&](const std::string &key) { return require_column(mapped, key, path); };
     const auto color = shear_columns.find("ext-color");
     if (color != shear_columns.end() && !color->second.expression.empty()) {
@@ -116,6 +119,7 @@ bool parse_shear_values(const std::string &line, ShearRow &row, const ShearLayou
             if (!valid_catalog_value(value)) finite_row = false;
             if (column.destination >= 0) row.values[static_cast<std::size_t>(column.destination)] = value;
             if (column.copy_bar_magnitude) row.values[Field::mag_stellar_locus] = value;
+            if (column.copy_snrf) row.snrf = value;
             if (column.expression_input) values[i] = value;
         }
         while (std::isspace(static_cast<unsigned char>(*p))) ++p;
